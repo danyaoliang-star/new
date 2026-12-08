@@ -26,3 +26,9 @@
 Health Connect 的本地睡眠去重算法与网络会话行为已通过单元测试；Health Connect 系统服务本身不由这些 JVM 测试模拟。外部模型响应在后端契约检查中使用本地模式，真实模型服务连接也需部署环境确认。
 
 Windows 中文路径首次导致 Gradle 测试进程无法找到工作类。现已通过临时英文盘符别名完成完整构建、测试及 Lint，结束后解除映射；没有搬动项目或修改系统全局环境变量。
+
+## 2026-12-02 小康 Agent WebView 验收
+
+在 Android API 35 模拟器安装本次构建的 `cn.jiahe.health` Debug APK。实际 WebView 通过 `10.0.2.2:8000` 访问宿主隔离测试服务，使用测试账号、合成复查和上周运动计划。通过前端订阅后收到复查卡和周回顾卡，在周回顾中确认 `12:30` 提醒偏好，打开对应周报并生成下周草稿，界面显示草稿使用了这条健康记忆。
+
+复测时启动隔离后端并准备合成成员 1，添加提前两天内的 `Android QA 复查` 与上一周的 `Android QA 计划`（运动，至少一条已完成的打卡）。使用模拟器专用调试 APK，通过 `adb forward tcp:19222 localabstract:webview_devtools_remote_<进程号>` 转发 Android WebView 调试端口。设置 `JIAHE_QA_WEBVIEW_SESSION_FILE` 为测试登录令牌文件的路径，运行 `node scripts/verify-agent-webview.cjs`。脚本通过 Android App 的 UA 校验后进入测试。真机、Health Connect 系统授权、拍照、系统文件选择器和系统分享仍等待设备验收。[WebView 验收脚本](../scripts/verify-agent-webview.cjs)

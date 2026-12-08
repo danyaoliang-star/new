@@ -1,0 +1,39 @@
+{
+  "calls": [
+    {
+      "status": 200,
+      "elapsed_ms": 10015,
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [\n    \"Report date: 2025-08-14\"\n  ],\n  \"rows\": [\n    {\n      \"name\": \"LDL-C\",\n      \"value\": \"3.25\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"0.00-3.40\"\n    },\n    {\n      \"name\": \"HDL-C\",\n      \"value\": \"1.32\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"1.00-2.00\"\n    }\n  ]\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3uifM1yJ2KWz3Vr6wGaEcPbQsWxxsjtujRFAr47TLKUPzcPfkJmJ9O1JAqd6qfZL8LsbbWQqcOq9v/w3zWkddGKHQ/2+TxVgR2IBMfXAxugtSag8+4MZkzbUBZwTixSThvYH0Uq68JJ0Bm2gFYNnIPDCmqGx6qNCzk+nL6kHT2yoIlT7sKRG2CY2kgXjKzLTuqpBVdohjOgvFokSqY="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709508,
+        "id": "e5wXa9HRKL2V1e8PyJjNiQ4",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 145,
+          "prompt_tokens": 1367,
+          "total_tokens": 1512
+        }
+      }
+    }
+  ],
+  "result": {
+    "report_date": null,
+    "date_candidates": [],
+    "ocr_text": "【云端表格识别】\n第 1 页\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00"
+  }
+}

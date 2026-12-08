@@ -7,17 +7,19 @@ import shutil
 import sqlite3
 from pathlib import Path
 
-from sqlalchemy import MetaData, create_engine, func, select
+from sqlalchemy import MetaData, create_engine, func, inspect, select
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.main import Base, Report
+from backend.database_config import DatabaseConfigurationError, reject_quarantined_sqlite
 
 
 def snapshot(data_dir, backup_dir):
     source = data_dir / 'health.db'
     if not source.is_file():
         raise ValueError('health.db was not found in the source directory')
+    reject_quarantined_sqlite(source)
     if backup_dir.is_relative_to(data_dir) or data_dir.is_relative_to(backup_dir):
         raise ValueError('use a separate backup directory outside the source')
     backup_dir.mkdir(parents=True, exist_ok=False)
@@ -45,12 +47,15 @@ def backup_reports(source, data_dir, backup_dir):
 
 
 def copy_to_mysql(backup, data_dir, target):
+    reject_quarantined_sqlite(backup)
     source_engine = create_engine(URL.create('sqlite', database=str(backup)))
     try:
         source_schema = MetaData()
         source_schema.reflect(source_engine)
         if set(source_schema.tables) - set(Base.metadata.tables):
             raise ValueError('SQLite contains tables missing from the current application schema')
+        if inspect(target).get_table_names():
+            raise ValueError('The destination must be an empty MySQL schema before migration')
         Base.metadata.create_all(target)
         with source_engine.connect() as source, target.begin() as destination:
             backup_reports(source, data_dir, backup.parent)
@@ -100,7 +105,7 @@ def main():
         error = getattr(exc, 'orig', None)
         code = error.args[0] if error and error.args and isinstance(error.args[0], int) else 'unknown'
         parser.exit(1, f'Migration aborted ({type(exc).__name__}, database error {code}).\n')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, DatabaseConfigurationError) as exc:
         parser.exit(1, f'Migration aborted: {exc}\n')
     finally:
         target.dispose()

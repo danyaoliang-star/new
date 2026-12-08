@@ -5,13 +5,13 @@ from datetime import date
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import verify  # Isolated database configuration
+from backend import verify  # Isolated database configuration
 import httpx
 from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 
-from backend.main import Checkin, Plan, ReportConfirmation, Session, app, engine
+from backend.main import Checkin, Plan, ReportArchive, ReportConfirmation, Session, app, engine
 from backend.plan_execution import migrate_plan_execution
 
 
@@ -128,6 +128,15 @@ class PlanV2Tests(unittest.TestCase):
         self.assertEqual(self.client.post(path, json=payload).status_code, 422)
         with Session(engine) as db:
             db.add(ReportConfirmation(report_id=report, account_id=1, report_date="2026-11-20"))
+            db.commit()
+        # A confirmation marker by itself lacks the usable report archive.
+        self.assertEqual(self.client.post(path, json=payload).status_code, 422)
+        with Session(engine) as db:
+            archive = db.get(ReportArchive, report)
+            archive.report_date = "2026-11-20"
+            archive.date_source = "manual"
+            archive.ocr_status = "done"
+            db.get(ReportConfirmation, report).snapshot = '{"items": []}'
             db.commit()
         response = self.client.post(path, json=payload)
         self.assertEqual(response.status_code, 200, response.text)

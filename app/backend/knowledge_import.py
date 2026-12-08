@@ -534,7 +534,7 @@ def _prepared_chunks(blocks, document_title):
                                          'printed_page': location.get('printed_page'), 'anchor': location.get('anchor'),
                                          'source_url': location.get('source_url'),
                                          'block_start': items[0].get('block_index'),
-                                         'block_end': items[-1].get('block_index'), 'part': part_index,
+                                         'block_end': items[-1].get('block_index'), 'part': part_index, 'part_count': len(pieces),
                                          'kind': kind, 'table_header': location.get('table_header'),
                                          'table_rows': location.get('table_rows'),
                                          'footnotes': location.get('footnotes', [])}})

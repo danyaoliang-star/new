@@ -200,17 +200,7 @@ OpenStax 当前网页所列 2e 许可另外限制生成式 AI 摄取，因此此
 
 后端运行时可直接访问 `http://127.0.0.1:8001/`，登录后进入「小康」。演示账号中已保存「全文知识库演示」对话，两条回答均由本地问答实际生成。可以发送上表的口语改写题、表格题，或粘贴带参考范围的体检报告文字。演示库已对照导入开放许可血脂指南，粘贴报告的本地整理在「相关医学文献」展示命中出处。点答案中的 `[KB-…]` 打开来源。PDF 引用可打开对应物理页，也可在聊天内展开原文页图。
 
-如需重新启动已建好的本机 SQLite 演示库，在 `app` 目录运行：
-
-```powershell
-$env:DATABASE_URL = 'sqlite:///' + (Resolve-Path '.runtime/rag-demo-20261130.sqlite').Path.Replace('\', '/')
-$env:DATA_DIR = Join-Path (Get-Location).Path '.runtime/rag-demo-data'
-$env:PYTHONPATH = (Resolve-Path '.runtime').Path
-$env:OCR_WORKER = '0'
-$env:HF_HUB_OFFLINE = '1'
-$jiahePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
-& $jiahePython -m uvicorn backend.main:app --host 127.0.0.1 --port 8001
-```
+本机 SQLite 演示快照留作历史证据。复测请在 `app` 目录运行 `python -m backend.verify_rag_relevance`，由夹具重新建立隔离数据库。正常服务使用已配置的业务 MySQL。 [数据库隔离说明](SQLITE_INCIDENT_CLOSEOUT.md)
 
 ### 体检报告检索与回归
 
@@ -224,7 +214,7 @@ $jiahePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-r
 | 空腹血糖报告 | 可用通用生理资料，同时提示未找到针对空腹血糖指标的直接依据 |
 | 通过现有报告聊天接口调用 DeepSeek | 用独立临时库的合成档案复现报告数值和同成员历史。验证生成答案引用 `[REPORT-091]`、`[REPORT-090]` 和 `[KB-26894]`，标注 OCR、比较限制及 ApoE 证据缺口 |
 
-设置 `KNOWLEDGE_DEBUG=1` 后，诊断日志写入本机 `.runtime/rag-debug.jsonl`，按大小轮转。用同一 `trace_id` 查看脱敏后的原始问题、检索词、候选和评分、实际发给模型的结构化上下文及最终引用。调试日志包含报告数值，默认关闭。报告只有在现有 AI 授权流程允许时才发送给模型。
+设置 `KNOWLEDGE_DEBUG=1` 后，诊断事件写入本机 `.runtime/rag-events.jsonl`，按大小轮转。用同一 `trace_id` 查看阶段、候选数量、检索模式和引用数量。事件采用字段白名单，原问题、报告值、个人上下文与模型请求正文留在业务处理路径。旧版 `.runtime/rag-debug.jsonl` 按敏感本机文件处理。
 
 上传方式、文件格式和病历夹位置属于应用操作问题，由本地直接答复。带有项目、结果、参考范围等报告表头的粘贴文字会尝试恢复指标行，符合质量要求的读数进入报告检索。粘贴文字经用户选择 AI 回答后，仅发送结构化读数和允许的文献上下文。没有关联归档原件的粘贴报告不生成 `[REPORT-…]` 引用。
 
@@ -243,7 +233,7 @@ $jiahePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-r
 
 重排序仍使用 0.70 的门槛。对异常指标分别召回，再做组合风险和异常关联检索。选中的证据带有适用范围和证据类型，实验室参考范围始终来自该次报告。旧报告向模型提供检测日期和距解读的天数。
 
-进入「我的 → 设置 → RAG 检索调试」。档案管理者可以测试文字或关联报告、查看每路查询、文献片段、相似度、评分、过滤原因及完整证据上下文。默认在本机预览。勾选调用模型时可对照实际回答及最终引用。该页面不读取或分享其他账号的 JSONL 日志。
+进入「我的 → 设置 → RAG 检索调试」。档案管理者可以测试文字或关联报告，查看本地检索量、候选片段、相似度、评分、过滤原因与资料范围计数。真实模型对照使用隔离的合成病例脚本。详见 [P0 验收记录](REPORT_P0_VALIDATION.md)。
 
 首次部署时，在全文原件完成导入后，由操作者按对应许可核验并明确启用。
 
@@ -271,7 +261,7 @@ $jiahePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-r
 
 当前三个入口均先形成结构化报告，再使用统一准备和医学分析流程。请求包括全部已确认指标、质量合格的未确认读数及其来源、获准使用的成员历史或档案背景、以及按照相同门槛选出的医学文献。RAG 分别查询超范围项目、参考范围内的临界项目及相关组合。相近参考边界用于辅助检索。医学风险应结合适用文献和个人情况判断。流式输出仍可提前展示已核对的初段，最终会复核整个草稿。
 
-管理员可在「我的 → 设置 → RAG 检索调试」展开「完整模型请求与参数」，对比系统提示、数据、文献和生成设置。默认只做本机预览。诊断请求不包含接口密钥，不发送粘贴报告原文。上传、粘贴和选择档案时，相关历史和健康背景沿用各自独立的可选授权。
+管理员可在「我的 → 设置 → RAG 检索调试」查看公开候选及模型请求范围计数。需要核对实际结构化载荷时，使用独立测试数据库的合成病例。选择已核对受检者的归档报告时，历史和健康背景仍分别授权。上传待核对原件或粘贴文本时，先独立解读该次报告。
 
 输入一致性回归位于 `backend/verify_medical_analysis.py`。它验证合成报告经 PNG、PDF 与粘贴进入正式接口后的全部读数、临界提示、异常类别、授权历史与档案目标、RAG 文献、完整生成请求和答案。回归模拟模型端，另用真实 DeepSeek 识别同一组合成 PNG 和 PDF，两个入口均正确提取了 6 项测量和报告日期。
 

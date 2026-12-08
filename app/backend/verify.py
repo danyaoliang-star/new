@@ -10,17 +10,12 @@ from pathlib import Path
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.database_config import configure_test_database
+
 temporary = tempfile.TemporaryDirectory()
 test_mysql_url = os.getenv('JIAHE_TEST_MYSQL_URL')
-if test_mysql_url:
-    from sqlalchemy.engine import make_url
-    test_url = make_url(test_mysql_url)
-    if test_url.get_backend_name() != 'mysql' or not (test_url.database or '').endswith('_qa'):
-        raise ValueError('JIAHE_TEST_MYSQL_URL must point to a dedicated MySQL schema ending in _qa')
-os.environ["DATABASE_URL"] = test_mysql_url or "sqlite:///" + str(Path(temporary.name) / "test.db")
-os.environ["DATA_DIR"] = str(Path(temporary.name) / "files")
-os.environ["OCR_WORKER"] = "0"
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+configure_test_database(temporary.name, 'test.db', mysql_url=test_mysql_url)
 from fastapi import HTTPException
 from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
@@ -177,7 +172,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(older_root + '/confirm', json=older_payload).status_code, 200)
         base = f'/api/v1/members/{member}/assistant'
         chat = self.client.post(base + '/conversations', json={'title': '报告追问'}).json()['id']
-        with patch('backend.main.model_configuration', return_value=('test', 'test', 'https://example.com')), patch('backend.main.model_reply', return_value='第一项 LDL，第二项脂蛋白(a)') as model:
+        with patch('backend.main.model_configuration', return_value=('test', 'test', 'https://example.com')), patch('backend.main.model_reply', return_value='低密度脂蛋白胆固醇 3.5 mmol/L，脂蛋白(a) 46 mg/dL。') as model:
             def ask(content, **extra):
                 response = self.client.post(base + '/messages', json={'content': content, 'conversation_id': chat, **extra})
                 self.assertEqual(response.status_code, 200, response.text)
@@ -215,7 +210,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(self.client.get(root + '?trash=true').json()), 1)
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertEqual(self.client.get(url + '/file').content, content)
-        self.assertEqual(len(self.client.get(f'/api/v1/members/{member}/observations').json()), 1)
+        self.assertEqual(self.client.get(f'/api/v1/members/{member}/observations').json(), [])
+        with Session(engine) as db:
+            self.assertIsNotNone(db.scalar(select(Observation).where(Observation.report_id == report['id'])))
         self.assertEqual(self.client.post(root, files={'file': ('again.png', content, 'image/png')}).status_code, 409)
         self.assertEqual(self.client.delete(f"/api/v1/members/2/reports/{report['id']}").status_code, 404)
         with TestClient(app) as restarted:
@@ -353,19 +350,25 @@ class WorkflowTests(unittest.TestCase):
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '帮我记住：PENDING_SECRET'})
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '健康记忆'})
             self.assertEqual(self.save_memory(member, 'model consent mismatch', use_in_model=True, model_destination='https://wrong.test/v1').status_code, 409)
-            allowed = self.save_memory(member, 'MODEL_ALLOWED', category='history', use_in_model=True, model_destination='https://model.test/v1').json()['item']
+            allowed = self.save_memory(member, '血脂 MODEL_ALLOWED', category='history', use_in_model=True, model_destination='https://model.test/v1').json()['item']
+            self.save_memory(member, '甲状腺 IRRELEVANT_CONSENTED', category='history', use_in_model=True, model_destination='https://model.test/v1')
             probe = {'content': '如何结合我的病史解释血脂异常？', 'model_destination': 'https://model.test/v1'}
+            self.client.post(f'/api/v1/members/{member}/assistant/messages', json=probe)
+            self.assertNotIn('MODEL_ALLOWED', str(model.call_args.kwargs['evidence']))
+            probe['include_health_context'] = True
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json=probe)
             payload = str(model.call_args.kwargs['evidence'])
             self.assertIn('MODEL_ALLOWED', payload)
-            for marker in ['LOCAL_ONLY_SECRET', 'OTHER_MEMBER_SECRET', 'PENDING_SECRET']:
+            for marker in ['LOCAL_ONLY_SECRET', 'OTHER_MEMBER_SECRET', 'PENDING_SECRET', 'IRRELEVANT_CONSENTED']:
                 self.assertNotIn(marker, payload + str(model.call_args.args[1]))
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json={**probe, 'content': '你好'})
             self.assertNotIn('MODEL_ALLOWED', str(model.call_args.kwargs['evidence']))
+            self.client.post(f'/api/v1/members/{member}/assistant/messages', json={**probe, 'content': '我为什么喜欢下棋？'})
+            self.assertEqual(model.call_args.kwargs['evidence']['个体化背景'], {})
             self.client.put(f'/api/v1/members/{member}/memories/{allowed["id"]}', json={'content': allowed['content'], 'confirmed': True, 'revision': allowed['revision'], 'state': 'archived'})
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json=probe)
             self.assertNotIn('MODEL_ALLOWED', str(model.call_args.kwargs['evidence']))
-            self.save_memory(member, 'OLD_DESTINATION', category='history', use_in_model=True, model_destination='https://model.test/v1')
+            self.save_memory(member, '血脂 OLD_DESTINATION', category='history', use_in_model=True, model_destination='https://model.test/v1')
             with patch.dict(os.environ, {'ASSISTANT_API_BASE': 'https://new-model.test/v1'}):
                 self.client.post(f'/api/v1/members/{member}/assistant/messages', json={**probe, 'model_destination': 'https://new-model.test/v1'})
                 self.assertNotIn('OLD_DESTINATION', str(model.call_args.kwargs['evidence']))
@@ -470,10 +473,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(conflict['members'][0]['status'], 'needs_review')
         self.assertFalse(conflict['signals'][0]['family_signal'])
         self.assertTrue(self.compare_family(people, {people[0]: records[0]})['signals'][0]['family_signal'])
-        future = self.client.post(f'/api/v1/members/{people[0]}/observations', json={'code': 'lpa', 'value': 100,
-            'measured_at': '2999-01-01T08:00', 'condition': '未注明'}).json()
+        future = {'code': 'lpa', 'value': 100, 'measured_at': '2999-01-01T08:00', 'condition': '未注明'}
+        self.assertEqual(self.client.post(f'/api/v1/members/{people[0]}/observations', json=future).status_code, 422)
+        with Session(engine) as db, db.begin():
+            legacy = Observation(member_id=people[0], **future)
+            db.add(legacy)
+            db.flush()
+            legacy_id = legacy.id
         self.assertEqual(self.compare_family(people)['members'][0]['status'], 'needs_review')
-        self.assertEqual(self.client.post('/api/v1/family/lpa/compare', json={'member_ids': people, 'record_choices': {people[0]: future['id']}}).status_code, 422)
+        self.assertEqual(self.client.post('/api/v1/family/lpa/compare', json={'member_ids': people, 'record_choices': {people[0]: legacy_id}}).status_code, 422)
 
     def test_family_lpa_unconfirmed_ocr_is_not_evidence_and_confirmed_report_has_source(self):
         people, _ = self.family_fixture()
@@ -601,7 +609,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(restarted.get(f'/api/v1/members/{member}/reports/{identifier}/file').content, content)
             messages = restarted.get(f'/api/v1/members/{member}/assistant/messages').json()
             self.assertEqual([message['attachments'][0]['report_id'] for message in messages], identifiers)
-            self.assertEqual(restarted.get(f'/api/v1/members/{member}/observations').json()[0]['report_id'], identifiers[1])
+            self.assertEqual(restarted.get(f'/api/v1/members/{member}/observations').json(), [])
+            with Session(engine) as db:
+                self.assertIsNotNone(db.scalar(select(Observation).where(Observation.report_id == identifiers[1])))
             uploaded = restarted.post(f'/api/v1/members/{member}/reports', files={'file': ('again.png', content, 'image/png')}).json()
             self.assertEqual(uploaded['id'], identifiers[1])
             self.assertTrue(uploaded['duplicate'])
@@ -835,7 +845,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('人工确认', report_answer)
             self.assertIn('2.8', report_answer)
             self.assertNotIn('3.5', report_answer)
-        with patch.dict(os.environ, {'ASSISTANT_API_KEY': 'test', 'ASSISTANT_MODEL': 'test'}), patch('backend.main.model_reply', return_value='已根据确认指标解读') as model:
+        expected = '已根据确认指标解读。低密度脂蛋白胆固醇 2.8 mmol/L，脂蛋白(a) 46 mg/dL。'
+        with patch.dict(os.environ, {'ASSISTANT_API_KEY': 'test', 'ASSISTANT_MODEL': 'test'}), patch('backend.main.model_reply', return_value=expected) as model:
             identifier = int(root.rsplit('/', 1)[1])
             self.assertEqual(self.client.post(f'/api/v1/members/{member}/assistant/messages', json={
                 'content': '分析报告', 'report_id': identifier, 'model_destination': 'https://api.openai.com/v1',
@@ -848,7 +859,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(any(row['name'] == '脂蛋白(a)' and row['value'] == 46 and row['unit'] == 'mg/dL'
                                 for row in readings))
             summary = self.client.get(root + '/saved-analysis').json()['text']
-            self.assertEqual(summary, '已根据确认指标解读')
+            self.assertEqual(summary, expected)
             self.assertIsNone(self.client.get(older_root + '/saved-analysis').json())
             model.assert_called_once()
         with TestClient(app) as family:

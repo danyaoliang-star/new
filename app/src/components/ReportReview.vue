@@ -9,9 +9,10 @@ type Row = { key: number; selected: boolean; code: string; value: string; unit: 
 type SavedRecord = { id: number; code: string; value: number; measured_at: string; condition: string; ref_low: number | null; ref_high: number | null }
 type Measurement = { value: number; unit: string; ref_low: number | null; ref_high: number | null }
 type Confirmation = { report_date: string; confirmed_at: string; records: SavedRecord[]; snapshot?: { items: { observation_id: number; source_index: number | null; original_measurement?: Measurement }[] } }
-type ReviewData = { revision: number; report_date: string | null; ocr_status: string; catalog: Catalog; unit_factors?: Record<string, Record<string, number>>; candidates: Candidate[]; existing_records: SavedRecord[]; confirmation: Confirmation | null; data_states?: { source_index: number; state: string; issues: string[] }[]; duplicate: { id: number; name: string; confirmed: boolean } | null }
-const props = defineProps<{ memberId: number; memberName: string; reportId: number; reportName: string; mime: string; canWrite: boolean; request: (path: string, options?: RequestInit) => Promise<any> }>()
-const emit = defineEmits<{ close: []; saved: []; trend: [code: string, condition: string]; duplicate: [id: number]; analyze: [] }>()
+type SubjectStatus = 'confirmed' | 'unverified' | 'conflict'
+type ReviewData = { subject_status?: SubjectStatus; revision: number; report_date: string | null; ocr_status: string; catalog: Catalog; unit_factors?: Record<string, Record<string, number>>; candidates: Candidate[]; existing_records: SavedRecord[]; confirmation: Confirmation | null; data_states?: { source_index: number; state: string; issues: string[] }[]; duplicate: { id: number; name: string; confirmed: boolean } | null }
+const props = defineProps<{ memberId: number; memberName: string; reportId: number; reportName: string; mime: string; canWrite: boolean; canPlan?: boolean; request: (path: string, options?: RequestInit) => Promise<any> }>()
+const emit = defineEmits<{ close: []; saved: []; trend: [code: string, condition: string]; duplicate: [id: number]; analyze: []; plan: []; followup: [] }>()
 const data = ref<ReviewData | null>(null)
 const rows = ref<Row[]>([])
 const reportDate = ref('')
@@ -30,7 +31,9 @@ const selected = computed(() => rows.value.filter(row => row.selected && !row.ex
 const catalog = computed(() => data.value?.catalog || {})
 const completed = computed(() => editing.value ? null : data.value?.confirmation)
 const originalMeasurements = computed(() => new Map(completed.value?.snapshot?.items.map(item => [item.observation_id, item.original_measurement])))
-const ready = computed(() => data.value?.ocr_status === 'done')
+const recognized = computed(() => data.value?.ocr_status === 'done')
+const readOriginal = computed(() => data.value?.ocr_status === 'failed')
+const ready = computed(() => recognized.value || readOriginal.value)
 const reviewState = computed(() => JSON.stringify([reportDate.value, editing.value, rows.value]))
 const savedState = ref('')
 const discardDialog = ref<HTMLDialogElement>()
@@ -101,7 +104,7 @@ async function load() {
     acknowledged.value = false
     const existingCodes = new Set(data.value!.existing_records.map(record => record.code))
     const selectedCodes = new Set<string>()
-    rows.value = data.value!.candidates.map(item => {
+    rows.value = (recognized.value ? data.value!.candidates : []).map(item => {
       const existing = existingCodes.has(item.code)
       const selected = item.suggested && !existing && !selectedCodes.has(item.code)
       if (selected) selectedCodes.add(item.code)
@@ -120,7 +123,7 @@ function startCorrection() {
   rows.value = data.value.existing_records.map(record => {
     const snapshot = data.value!.confirmation?.snapshot?.items.find(item => item.observation_id === record.id)
     const savedSource = snapshot?.source_index
-    const item = savedSource != null ? data.value!.candidates[savedSource] : data.value!.candidates.find(item => item.code === record.code)
+    const item = recognized.value && (savedSource != null ? data.value!.candidates[savedSource] : data.value!.candidates.find(item => item.code === record.code)) || undefined
     const original = snapshot?.original_measurement || { ...record, unit: catalog.value[record.code]?.unit || '' }
     return { key: ++key, selected: true, existing: false, code: record.code, value: String(original.value),
       unit: original.unit, condition: record.condition,
@@ -138,6 +141,22 @@ function selectCode(row: Row) {
 function addRow() {
   rows.value.push({ key: ++key, selected: true, code: '', value: '', unit: '', condition: '未注明', ref_low: '', ref_high: '', source_index: null, source: '', original: '人工补充项目', existing: false })
 }
+async function checkSubject(state: SubjectStatus) {
+  if (!data.value || saving.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    const result = await props.request(base + '/subject', { method: 'PUT', body: JSON.stringify({
+      revision: data.value.revision, state,
+    }) })
+    data.value.subject_status = result.subject_status
+    data.value.revision = result.revision
+    emit('saved')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally { saving.value = false }
+}
+
 async function save() {
   if (!canSave.value || !data.value) return
   saving.value = true; error.value = ''
@@ -148,6 +167,7 @@ async function save() {
         ref_low: row.ref_low === '' ? null : Number(row.ref_low), ref_high: row.ref_high === '' ? null : Number(row.ref_high), source_index: row.source_index, record_id: row.record_id })),
     }) })
     data.value.confirmation = result.confirmation
+    if (data.value.subject_status) data.value.subject_status = 'confirmed'
     editing.value = false
     savedState.value = reviewState.value
     await load()
@@ -173,20 +193,36 @@ onMounted(load)
           <button v-if="error && data && !completed" class="secondary" :disabled="saving" @click="load">重新读取候选（重置本页修改）</button>
           <button v-if="!loading && !data" class="secondary" @click="load"><RotateCw :size="16" />重新加载</button>
           <template v-if="data && !loading">
+            <div v-if="data.subject_status && ready" class="review-note">
+              <p v-if="data.subject_status === 'confirmed'">已核对受检者为{{ memberName }}，可关联健康档案。</p>
+              <p v-else-if="data.subject_status === 'conflict'">受检者与当前档案有疑点。请核对原件和档案信息。</p>
+              <p v-else>报告可以单独解读。核对原件上的受检者后，可关联{{ memberName }}的档案和其他报告。</p>
+              <template v-if="canWrite">
+                <button v-if="data.subject_status !== 'confirmed'" type="button" class="secondary" :disabled="saving"
+                  @click="checkSubject('confirmed')">确认原件属于{{ memberName }}</button>
+                <button v-if="data.subject_status !== 'unverified'" type="button" class="text-link" :disabled="saving"
+                  @click="checkSubject('unverified')">标记待核对</button>
+                <button v-if="data.subject_status !== 'conflict'" type="button" class="text-link" :disabled="saving"
+                  @click="checkSubject('conflict')">受检者与档案不符</button>
+              </template>
+            </div>
             <template v-if="completed">
               <div class="review-receipt"><FileCheck2 :size="30" /><div><h3>{{ completed.records.length }} 项指标已保存</h3><p>{{ completed.report_date }} · 已关联本报告原件</p><small>只有日期的报告按当天归档，不补写测量时刻。</small></div></div>
               <div v-for="record in completed.records" :key="record.id" class="review-saved-record"><div><b>{{ catalog[record.code]?.name }}</b><small>{{ record.condition }} · 记录 #{{ record.id }}</small><small v-if="originalMeasurements.has(record.id) && originalMeasurements.get(record.id)">原件 {{ originalMeasurements.get(record.id)?.value }} {{ originalMeasurements.get(record.id)?.unit }}</small></div><strong>{{ Number(record.value.toPrecision(7)) }} <small>{{ catalog[record.code]?.unit || '比值' }}</small></strong><span>{{ rangeFlag(record) }}</span><button class="text-link" @click="emit('trend', record.code, record.condition)"><Activity :size="15" />查看趋势</button></div>
-              <p class="review-note">这些指标已经计入健康记录和趋势。同一报告再次提交不会重复保存。再次识别原件也不会覆盖已确认数值。</p>
+              <p class="review-note">受检者核对后，已保存指标可用于健康趋势。再次识别原件会保留人工确认的数值。</p>
               <p class="review-note">后续解读会优先使用已确认指标。旧对话中的解读保留原内容，可重新分析获取更新。</p>
-              <button class="secondary wide" @click="emit('analyze')">让小康分析已确认指标</button>
+              <button v-if="recognized" class="secondary wide" @click="emit('analyze')">让小康分析已确认指标</button>
+              <button v-if="canWrite && canPlan && completed.records.length" class="secondary wide" @click="emit('plan')">以这份报告制定计划</button>
+              <button v-if="canWrite && completed.records.length" class="secondary wide" @click="emit('followup')">关联这份报告安排复查</button>
               <button v-if="canWrite" class="secondary wide" :disabled="saving" @click="startCorrection">修正历史指标</button>
             </template>
             <template v-else>
               <div v-if="data.duplicate" class="review-duplicate"><b>当前成员已有相同原件</b><p>{{ data.duplicate.name }} · 报告 #{{ data.duplicate.id }}{{ data.duplicate.confirmed ? ' · 已确认入档' : '' }}</p><button class="text-link" @click="emit('duplicate', data.duplicate.id)">查看已有报告</button></div>
               <p v-if="!ready" class="review-note">请等待报告识别与解读完成后再确认入档。</p>
+              <p v-if="readOriginal" class="review-note">图像识别未完成。可以对照报告原件人工录入，再核对成员、日期和指标。</p>
               <label class="review-date">本次检查／报告日期<input v-model="reportDate" type="date" :max="today" :disabled="saving || !canWrite" required></label>
-              <p class="review-note">质量合格的 OCR 指标已可直接用于 AI 分析与健康趋势，无需先逐项确认。可在这里核对并修正{{ memberName }}的报告；未注明空腹条件的“葡萄糖”保留为独立项目。</p>
-              <button class="secondary wide" @click="runAfterReview(() => emit('analyze'))">让小康解读报告</button>
+              <p class="review-note">质量合格的 OCR 指标可用于单份报告分析。用于健康趋势前，请先确认受检者。可在这里核对并修正{{ memberName }}的报告；未注明空腹条件的“葡萄糖”保留为独立项目。</p>
+              <button v-if="recognized" class="secondary wide" @click="runAfterReview(() => emit('analyze'))">让小康解读报告</button>
               <p v-for="state in data.data_states?.filter(item => item.issues.length)" :key="state.source_index" class="review-note">{{ data.candidates[state.source_index]?.name }}：{{ state.issues.join('；') }}</p>
               <p v-if="data.existing_records.length" class="review-note">本报告已有 {{ data.existing_records.length }} 项录入记录，对应项目已取消勾选。</p>
               <button v-if="data.existing_records.length && !editing && canWrite" class="secondary wide" @click="startCorrection">修正已有记录</button>
@@ -198,7 +234,7 @@ onMounted(load)
                 <p v-else-if="conversion(row)" class="review-note">统一单位后保存为 {{ conversion(row) }}</p>
               </fieldset>
               <p v-if="!rows.length" class="review-note">暂未找到完整的指标候选，可以对照原件手动补充。</p>
-              <button v-if="canWrite && ready" class="secondary wide" :disabled="saving" @click="addRow"><Plus :size="17" />补充漏识别的项目</button>
+              <button v-if="canWrite && ready" class="secondary wide" :disabled="saving" @click="addRow"><Plus :size="17" />{{ readOriginal ? '添加人工核对指标' : '补充漏识别的项目' }}</button>
               <label v-if="canWrite" class="review-ack"><input v-model="acknowledged" type="checkbox" :disabled="saving"><span>我已核对所属成员、日期及所选指标，确认保存到健康档案。</span></label>
             </template>
           </template>

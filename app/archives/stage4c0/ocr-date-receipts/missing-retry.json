@@ -1,0 +1,54 @@
+{
+  "case": "missing",
+  "expected_date": null,
+  "calls": [
+    {
+      "status": 200,
+      "elapsed_ms": 13330,
+      "raw_json": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [],\n  \"rows\": [\n    {\n      \"name\": \"LDL-C\",\n      \"value\": \"3.25\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"0.00-3.40\"\n    },\n    {\n      \"name\": \"HDL-C\",\n      \"value\": \"1.32\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"1.00-2.00\"\n    }\n  ],\n  \"age_years\": null,\n  \"sex\": null\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3s3YGBJbQ4BEhywbXkcRk4ziroYiZynOmnz45q5w19RmqYsves0x4g5eiy4S9aEl2hj5SOUA5dbaL81AWbvqaQicQ4iOnuADglA+vy9AjR0RkZjZVTp8wTtS3gC3+0aIam7a0BfYohNz8Rp0OfPbdwkJwUMFCAtuP+UNNKeApKIsR/ICdREiyljf9dLQt8RiztMnkcEAUQwz+liYVc="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709784,
+        "id": "i50Xa-GXJf-w2roPqrTv8AM",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 139,
+          "prompt_tokens": 1363,
+          "total_tokens": 1502
+        }
+      }
+    }
+  ],
+  "report_date": null,
+  "date_candidates": [],
+  "ocr_text": "【云端表格识别】\n第 1 页\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00",
+  "report_name": {
+    "test_name": "血脂检测",
+    "test_name_source": "indicators",
+    "test_name_evidence": [
+      "低密度脂蛋白胆固醇",
+      "高密度脂蛋白胆固醇"
+    ]
+  },
+  "row_sources": [
+    "LDL-C | 3.25 | mmol/L | 0.00-3.40",
+    "HDL-C | 1.32 | mmol/L | 1.00-2.00"
+  ],
+  "rows_match": true,
+  "date_match": true,
+  "elapsed_ms": 13507
+}

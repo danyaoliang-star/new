@@ -21,9 +21,8 @@ if config.exists():
             os.environ.setdefault(key.strip(), value.strip().strip('\"\''))
 
 with tempfile.TemporaryDirectory() as tmp:
-    os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(tmp) / 'smoke.db')
-    os.environ['DATA_DIR'] = str(Path(tmp) / 'files')
-    os.environ['OCR_WORKER'] = '0'
+    from backend.database_config import configure_test_database
+    configure_test_database(tmp, 'smoke.db', allow_model=True)
     from backend.main import validated_report_reply, model_configuration, engine
     from backend.medical_context import current_report_evidence, assemble_report_context, combine_report_contexts
     if not all(model_configuration()[:2]):

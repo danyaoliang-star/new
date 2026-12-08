@@ -9,6 +9,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend import verify_medical_analysis as _database_fixture
 from backend.assistant_evidence import citation_issue
 from backend.indicator_catalog import candidate_fields
 from backend.knowledge import Base, KnowledgeChunk, KnowledgeDocument
@@ -54,6 +55,60 @@ class ReportRetrievalTest(unittest.TestCase):
         self.db.flush()
         return f'KB-{chunk.id:03}'
 
+    def test_differential_evidence_covers_fractionated_bilirubin_without_relaxing_eligibility(self):
+        wanted = self.put('Liver QA', 'Clinical assessment / Isolated raised bilirubin',
+            'Unconjugated bilirubin can be assessed for causes including haemolysis. '
+            'Interpret with the rest of the liver panel and applicable history.')
+        unrelated = self.put('Liver QA', 'Fibrosis markers',
+                             'An assorted example is selected to illustrate the syntax.')
+        rows, audit = retrieve_report(self.db, '总胆红素升高的原因是什么？',
+            [findings('总胆红素 35 μmol/L 0–21\n直接胆红素 5 μmol/L 0–7')], PROFILE, ranking='lexical')
+        self.assertIn(wanted, {row['id'] for row in rows})
+        self.assertNotIn(unrelated, {row['id'] for row in rows})
+        self.assertEqual(audit['threshold'], 0.70)
+
+    def test_differential_wording_recalls_combined_alp_ggt_passage(self):
+        wanted = self.put('Liver QA', 'Tables 1–2',
+            'ALP 有肝胆与骨骼等来源，GGT 伴随升高可以提供肝胆来源线索，需结合病史鉴别。')
+        self.db.get(KnowledgeChunk, int(wanted[3:])).title = 'ALP、GGT 组合与病因鉴别'
+        rows, _ = retrieve_report(self.db, '需要优先核对哪些肝酶异常原因？',
+            [findings('ALP 190 U/L 40–130\nGGT 140 U/L 0–55')], PROFILE, ranking='lexical')
+        self.assertIn(wanted, {row['id'] for row in rows})
+
+    def test_referenced_table_loads_only_complete_same_version_with_footnotes(self):
+        from backend import knowledge as kb
+        from backend.knowledge_relevance import expand_referenced_tables
+        ref = self.put('Lipid QA', 'LDL-C assessment', 'See Table 2 for low risk reference values.')
+        pointer = self.db.get(KnowledgeChunk, int(ref[3:]))
+        doc = self.db.get(KnowledgeDocument, pointer.document_id)
+        parts = []
+        for index in range(2):
+            content = f'表格：Table 2 Reference values for low risk groups\n行：LDL-C {index}\n脚注：fasting, mmol/L'
+            chunk = KnowledgeChunk(document_id=doc.id, title='LDL-C', section='Assessment', topic='fixture',
+                original_text=content, summary=content, entry_key=f'p{index}', digest=f'table-{index}', category='full_text',
+                keywords=[], audience='', applicability='', required_facts=[], enabled=True, review_state='approved',
+                location={'kind': 'table', 'block_start': 7, 'part': index, 'part_count': 2})
+            self.db.add(chunk)
+            parts.append(chunk)
+        self.db.flush()
+        def expanded():
+            selected = [kb.source(pointer, doc)]
+            expand_referenced_tables(self.db, selected, list(self.db.execute(kb.active_chunks())), None,
+                                     'LDL-C', PROFILE, {'adult'}, set())
+            return selected
+        items = expanded()
+        self.assertEqual([item['chunk_id'] for item in items], [pointer.id, parts[0].id])
+        self.assertEqual(items[-1]['table_chunk_ids'], [part.id for part in parts])
+        self.assertEqual(items[-1]['evidence_types'], ['population_reference'])
+        self.assertEqual(items[-1]['excerpt'].count('fasting, mmol/L'), 1)
+        self.assertIn('行：LDL-C 1', items[-1]['excerpt'])
+        from backend.main import active_knowledge_ids
+        self.assertEqual(active_knowledge_ids(self.db, items), {pointer.id, parts[0].id})
+        parts[-1].enabled = False
+        self.db.flush()
+        self.assertEqual(active_knowledge_ids(self.db, items), {pointer.id})
+        self.assertEqual(len(expanded()), 1)
+
     def test_report_abbreviations_and_query_expansion(self):
         result = findings(LIPIDS)
         self.assertEqual(result['abnormal_codes'], ['apoe', 'ldl', 'lpa_mg_l'])
@@ -65,6 +120,22 @@ class ReportRetrievalTest(unittest.TestCase):
         self.assertIn('lipoprotein(a)', plan.keywords)
         self.assertTrue(any('成人 男' in phrase for phrase in plan.phrases))
         self.assertTrue(all('491.6' not in phrase for phrase in plan.phrases))
+
+    def test_direct_risk_passage_takes_priority_when_current_ldl_reaches_its_cutpoint(self):
+        from backend.report_analysis import VISION_OCR_HEADER
+
+        direct = self.put('Lipid guideline', 'Overall risk assessment',
+                          'For adults without ASCVD, people with LDL-C ≥ 4.9 mmol/L are directly classified as high-risk.')
+        self.put('Lipid guideline', 'LDL-C overall risk assessment',
+                 'LDL-C measurement guides cardiovascular risk assessment and monitoring.')
+        text = VISION_OCR_HEADER + '\n低密度脂蛋白胆固醇 | {value} | mmol/L | 0-3.12'
+        high = findings(text.format(value=5.46))
+        _, audit = retrieve_report(self.db, '帮我分析一下', [high], PROFILE, limit=1, facts={'adult'})
+        self.assertEqual(audit['direct_risk_candidate'], direct)
+        self.assertEqual(audit['selected'], [direct])
+        lower = findings(text.format(value=3.5))
+        _, audit = retrieve_report(self.db, '帮我分析一下', [lower], PROFILE, limit=1, facts={'adult'})
+        self.assertIsNone(audit['direct_risk_candidate'])
 
     def test_clinical_rerank_does_not_confuse_similar_markers(self):
         ldl = self.put('Guideline for lipid management', 'LDL-C testing and risk assessment',
@@ -109,6 +180,29 @@ class ReportRetrievalTest(unittest.TestCase):
                                         [findings('收缩压 139 mmHg 80–119')], {'年龄': 12, '性别': '女'})
         self.assertEqual([row['id'] for row in result], [general])
         self.assertIn('adult_only', audit['excluded_by_population'])
+
+    def test_cross_encoder_ranks_only_passages_that_pass_clinical_filters(self):
+        first = self.put('Review A', 'LDL-C measurement and monitoring',
+                         'LDL-C measurement and monitoring support clinical assessment of dyslipidemia.')
+        second = self.put('Review B', 'LDL-C testing and risk assessment',
+                          'LDL-C testing and risk assessment support interpretation of repeat measurements.')
+        unrelated = self.put('Other', 'Pregnancy and hypertension',
+                             'This section describes hypertension in pregnancy and LDL-C screening.')
+        question = 'LDL-C 复查时应该核对什么？'
+        report = [findings('LDL-C 4.1 mmol/L 0–3.4')]
+        with patch('backend.knowledge_rerank.score_passages', side_effect=lambda query, rows: [
+            10.0 if 'repeat measurements' in row else 1.0 for row in rows
+        ]) as scorer:
+            found, audit = retrieve_report(self.db, question, report, PROFILE, facts={'adult'}, ranking='cross_encoder')
+            self.assertEqual(found[0]['id'], second)
+            self.assertIn(first, [row['id'] for row in found])
+            self.assertNotIn(unrelated, [row['id'] for row in found])
+            self.assertTrue(all('Pregnancy' not in row for row in scorer.call_args.args[1]))
+            self.assertIn('bge-reranker', audit['ranking_used'])
+        with patch('backend.knowledge_rerank.score_passages', return_value=None):
+            _, audit = retrieve_report(self.db, question, report, PROFILE, facts={'adult'}, ranking='cross_encoder')
+            self.assertEqual(audit['ranking_used'], 'rule')
+            self.assertEqual(audit['ranking_fallback'], 'model_unavailable')
 
     def test_citations_reject_copied_passages_and_unknown_sources(self):
         source = 'This source discusses several components of clinical evaluation and can be verified in the source panel. ' * 2

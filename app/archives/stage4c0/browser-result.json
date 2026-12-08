@@ -1,0 +1,22 @@
+{
+  "state": "done",
+  "error": "",
+  "elapsed_ms": 8254,
+  "report_date": "2025-08-14",
+  "name": "血脂检测",
+  "date_candidates": [
+    {
+      "date": "2025-08-14",
+      "label": "Report date",
+      "page": 1,
+      "score": 100,
+      "snippet": "Report date: 2025-08-14"
+    }
+  ],
+  "sources": [
+    "LDL-C | 3.25 | mmol/L | 0.00-3.40",
+    "HDL-C | 1.32 | mmol/L | 1.00-2.00"
+  ],
+  "no_trusted_write": true,
+  "original_preserved": true
+}

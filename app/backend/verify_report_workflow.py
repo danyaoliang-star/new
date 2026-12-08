@@ -155,9 +155,7 @@ def run():
 
 
 if __name__ == '__main__':
+    from backend.database_config import configure_test_database
     with TemporaryDirectory(prefix='jiahe-workflow-') as directory:
-        root = Path(directory)
-        os.environ['DATA_DIR'] = str(root / 'files')
-        os.environ['DATABASE_URL'] = f'sqlite:///{root / "isolated.db"}'
-        os.environ['OCR_WORKER'] = '0'
+        configure_test_database(directory, 'isolated.db')
         run()

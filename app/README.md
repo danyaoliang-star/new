@@ -6,7 +6,7 @@
 
 仓库保留原有 Vue 3 + TypeScript 网页作为开发对照，后端为 FastAPI + SQLAlchemy。安卓 App 与网页复用同一套账号、接口和数据。下面的 `start.ps1` 用于后端加网页；安卓开发只需后端，不依赖 Vite。
 
-安卓开发在本目录使用 `powershell -ExecutionPolicy Bypass -File .\start-backend.ps1` 启动后端，再使用 `powershell -ExecutionPolicy Bypass -File .\build-android.ps1` 生成 `FamilyHealth-debug.apk`。安卓模拟器填 `http://10.0.2.2:8000`；真机访问电脑时用电脑的局域网 IP，并为后端启动脚本添加 `-LocalNetwork`。现有 `.runtime/data` 无需迁移。安卓 Health Connect 使用独立的 `/android-health` 接口及数据库表，Apple 健康历史摘要保留。
+安卓开发在本目录使用 `powershell -ExecutionPolicy Bypass -File .\start-backend.ps1` 启动后端，再使用 `powershell -ExecutionPolicy Bypass -File .\build-android.ps1` 生成 `FamilyHealth-debug.apk`。安卓模拟器填 `http://10.0.2.2:8000`。真机使用电脑的局域网 IP，后端启动脚本添加 `-LocalNetwork`。既有报告附件可继续使用原目录，旧 SQLite 保持隔离。安卓 Health Connect 使用独立的 `/android-health` 接口及数据库表，Apple 健康历史摘要保留。
 
 在 PowerShell 进入本目录，执行以下命令，保持窗口运行，然后打开 [本地软件](http://127.0.0.1:8000)。
 
@@ -18,21 +18,21 @@ powershell -ExecutionPolicy Bypass -File .\start.ps1
 
 电脑浏览器和模拟器共用同一个 8000 端口后端。脚本会打印两个入口地址，同一项目重复运行启动脚本会复用已有服务。模拟器仍指向 8010 时，在连接失败页面选择“恢复模拟器默认地址”，再点击“检查连接”。
 
-首次启动创建模拟档案和指标。管理账号为 demo，监督账号为 family，共同密码为 Health2026!。这些账号用于本地开发演示，服务默认只监听本机。
+正常启动使用业务 MySQL 中已有的账号和档案，服务默认只监听本机。只有独立测试环境会初始化模拟档案和演示账号。
 
 已实现登录与退出、成员建立和切换、成员级独立授权及撤销、指标手录、报告原件上传与查看、指标关联原件、同指标同条件趋势比较、每日计划建立、打卡和三种状态统计。每个成员的原件和接口均检查访问权限。
 
-应用使用 `DATABASE_URL` 连接 MySQL 8.0，未配置连接时使用 SQLite 供独立开发和测试。报告原件仍从 `.runtime/data` 读取。MySQL 连接可以写入本机 `.env`，账号和密码中的 URL 保留字符需要百分号编码。建议为项目创建独立库，使用 `utf8mb4` 和 `utf8mb4_0900_bin`。
+正常启动须通过 `DATABASE_URL` 明确指定业务 MySQL。连接缺失、连接失败或目标错误时停止启动。报告原件仍从指定的 `DATA_DIR` 读取，默认目录为 `.runtime/data`，其中旧的 SQLite 已隔离。MySQL 连接可以写入本机 `.env`，账号和密码中的 URL 保留字符需要百分号编码。建议为项目创建独立库，使用 `utf8mb4` 和 `utf8mb4_0900_bin`。
 
-迁移已有数据时先停止后端及 OCR 工作线程，准备空的 MySQL 目标库，并在当前 PowerShell 中设置 `DATABASE_URL`。在 `app` 目录运行以下命令，使用一个尚不存在的备份目录。脚本备份 SQLite 和原件，按外键顺序导入，逐行核对后提交。启动脚本连接到已有数据的 MySQL 库后才会运行应用的日常回填。启动工作目录应继续指向包含原件的 `.runtime/data`。
+导入已人工核对来源的旧 SQLite 时，先停止后端及 OCR 工作线程，把确认过的 SQLite 与附件放入独立目录，准备空的 MySQL 目标库，并在当前 PowerShell 中设置 `DATABASE_URL`。脚本备份 SQLite 和原件，按外键顺序导入并逐行核对。已隔离的回退库和事故副本不能作为导入源。 [事故处置](SQLITE_INCIDENT_CLOSEOUT.md)
 
 ```powershell
 $env:PYTHONPATH = (Join-Path (Get-Location) '.runtime')
 $jiahePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
-& $jiahePython -m backend.migrate_mysql --data-dir .runtime/data --backup-dir .runtime/before-mysql
+& $jiahePython -m backend.migrate_mysql --data-dir C:/path/to/verified-sqlite-and-files --backup-dir C:/path/to/new-backup
 ```
 
-可以用空的、库名以 `_qa` 结尾的专用 MySQL 测试库验证权限、并发上传及确认、计划打卡和聊天。设置 `JIAHE_TEST_MYSQL_URL` 后运行 `backend/verify.py`，测试会写入合成数据。日常启动若已在 Windows 上为本项目配置独立 MySQL，可在本机 `.env` 设置 `JIAHE_MYSQL_SERVER` 和 `JIAHE_MYSQL_CONFIG`，启动脚本会按本地 MySQL 连接端口检查并启动该实例。
+回归默认在独立进程内创建全新的临时 SQLite 和附件目录。运行 `python -m backend.verify_database_isolation` 验证启动及隔离，运行 `python -m backend.verify` 验证业务。不同基础夹具（例如报告、设备和基本流程）需分进程运行。MySQL 回归须通过 `JIAHE_TEST_MYSQL_URL` 显式指定本机专用 `_qa` 库。日常启动若已在 Windows 上为本项目配置独立 MySQL，可在本机 `.env` 设置 `JIAHE_MYSQL_SERVER` 和 `JIAHE_MYSQL_CONFIG`，启动脚本会按本地连接端口检查并启动该实例。
 
 小康可结合已审核医学资料解释 LDL-C、血脂异常和家庭血压测量。回答中的引用可展开个人报告或查看医学指南出处。首批资料、导入审核命令、数据库结构和复验方法见[小康医学知识库实施说明](KNOWLEDGE_BASE.md)。
 

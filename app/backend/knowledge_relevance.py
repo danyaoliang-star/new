@@ -10,8 +10,10 @@ from sqlalchemy.dialects.mysql import match
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend import knowledge as kb
-from backend.indicator_catalog import CATALOG
-from backend.medical_context import INDICATOR_TERMS, report_near_boundaries, selected_report_values
+from backend import clinical_applicability, knowledge_rerank
+from backend.assistant_evidence import citation_claims
+from backend.indicator_catalog import CATALOG, MEASUREMENT_UNIT, convert_measurement
+from backend.medical_context import ALIAS_CODES, ANALYTE, INDICATOR_TERMS, report_near_boundaries, selected_report_values
 
 logger = logging.getLogger(__name__)
 RERANK_VERSION = 'clinical-evidence-v2'
@@ -35,6 +37,7 @@ TOPIC_TERMS = {
 
 EXTRA_TERMS = {
     'ldl': ('LDL-C', 'low-density lipoprotein cholesterol', '坏胆固醇'),
+    'sdldl': ('sdLDL-C', 'small dense LDL cholesterol', '小而密低密度脂蛋白'),
     'hdl': ('HDL-C', 'high-density lipoprotein cholesterol', '好胆固醇'),
     'lpa': ('lipoprotein(a)', 'lipoprotein (a)', 'lipoprotein little a'),
     'apoe': ('Apo-E', 'Apo E', 'apolipoprotein E'),
@@ -66,9 +69,9 @@ EXTRA_TERMS = {
 }
 
 _CLINICAL = re.compile(
-    r'建议|指南|检测|评估|危险因素|风险|异常|参考范围|诊断|治疗|管理|复查|'
+    r'建议|指南|检测|评估|鉴别|病因|危险因素|风险|异常|参考范围|诊断|治疗|管理|复查|'
     r'\b(?:recommend\w*|guideline\w*|assess\w*|risk|diagnos\w*|treat\w*|management|screen\w*|'
-    r'follow.up|reference interval|measurement|monitor\w*|clinical|cut.?off|threshold)\b')
+    r'aetiolog\w*|etiolog\w*|differential diagnos\w*|follow.up|reference interval|measurement|monitor\w*|clinical|cut.?off|threshold)\b')
 _QUESTION_INTENTS = {
     'comparison': (r'变化|趋势|对比|上次|历次|历史|compar|trend', '复查 指标变化 检测条件', 'follow-up monitoring change'),
     'cause': (r'为什么|原因|影响因素|caus|why', '异常 原因 影响因素', 'causes determinants abnormal'),
@@ -108,6 +111,26 @@ _EVIDENCE_TYPES = {
     'treatment_start': r'药物治疗(?:的)?(?:血压)?阈值|(?:initiat\w*|start\w*)[^.。]{0,55}(?:treatment|therapy)',
     'population_reference': r'参考标准|参考范围|reference (?:standard|range|interval)|desirable level',
 }
+_DIRECT_RISK = re.compile(r'directly classified as (?:very )?high[- ]risk|直接(?:列为|归为|划为|评为|判定为)(?:极)?高危', re.I)
+_RISK_FLOOR = re.compile(rf'\s*(?:≥|>=|＞=)\s*(\d+(?:\.\d+)?)\s*({MEASUREMENT_UNIT})', re.I)
+
+
+def meets_direct_risk_floor(passage, readings):
+    """Prioritize evidence when a verified numerical comparison is possible."""
+    for claim in citation_claims(passage):
+        if not _DIRECT_RISK.search(claim):
+            continue
+        for name in ANALYTE.finditer(claim):
+            limit = _RISK_FLOOR.match(claim[name.end():])
+            if not limit:
+                continue
+            for row in readings:
+                if row['code'] not in ALIAS_CODES.get(name[0].casefold(), ()):
+                    continue
+                value = convert_measurement(row['code'], row['value'], row['unit'], limit[2])
+                if value is not None and value >= float(limit[1]):
+                    return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -137,7 +160,7 @@ def _mentions(value, terms):
     return any(kb.contains(_normalize(term), value) for term in terms)
 
 
-def plan_search(question, findings, profile):
+def plan_search(question, findings, profile, *, joint_focus=False):
     normalized = _normalize(question)
     explicit = [_canonical(code) for code in CATALOG if _mentions(normalized, indicator_terms(code))]
     abnormal = [code for report in findings for code in report.get('abnormal_codes', ()) if code in CATALOG]
@@ -167,6 +190,17 @@ def plan_search(question, findings, profile):
         if code in borderline:
             lanes.append((code, f'{terms[0]} 接近参考界限 检测意义 复查 {population}'.strip()))
         keywords.extend(terms)
+    procedures = {clinical_applicability.protocol_label(row) for report in findings
+                  for row in selected_report_values(report) if row['code'] in clinical_applicability.GLUCOSE_CODES}
+    if procedures and clinical_applicability.GLUCOSE_CODES.intersection(indicators):
+        labels = {
+            'ogtt_75g_2h': ('75克口服葡萄糖耐量试验 两小时 静脉血浆', '75 g OGTT 2-hour plasma glucose'),
+            'ordinary_postmeal': ('普通餐后血糖 检测条件 口服糖耐量试验 区别', 'postprandial blood glucose measurement versus OGTT'),
+            'fasting_glucose': ('空腹血糖 测量条件 诊断适用', 'fasting plasma glucose diagnostic conditions'),
+            None: ('血糖 检测条件不明 核对采样与试验方法', 'glucose sample conditions fasting meal glucose load'),
+        }
+        for procedure in sorted(procedures, key=lambda value: value or ''):
+            lanes.extend(('glucose_method', query) for query in labels[procedure])
     for group in groups:
         terms = TOPIC_TERMS.get(group, (group,))
         keywords.extend(terms)
@@ -181,6 +215,18 @@ def plan_search(question, findings, profile):
             related = [indicator_terms(code)[0] for code in indicators if CATALOG[code]['group'] == group]
             if 1 < len(related) < len(indicators):
                 lanes.append(('joint', f"{' '.join(related)} {group} 指标关联 临床评估 {population}".strip()))
+    if joint_focus and intent in ('review', 'management', 'comparison'):
+        for group in groups:
+            primary = [code for code in indicators if CATALOG[code]['group'] == group]
+            peers = [code for code in dict.fromkeys(map(_canonical, measured))
+                     if code not in primary and CATALOG[code]['group'] == group]
+            codes = list(dict.fromkeys([*primary, *peers]))[:5]
+            if len(codes) < 2:
+                continue
+            names = [indicator_terms(code)[0] for code in codes]
+            english = [next((term for term in reversed(indicator_terms(code)) if term.isascii()), code) for code in codes]
+            lanes.extend((('differential', ' '.join([*names, '联合表现 鉴别 复查', population]).strip()),
+                          ('differential', ' '.join([*english, 'combined pattern differential follow-up', population_en]).strip())))
     return SearchPlan(indicators, borderline, groups, tuple(dict.fromkeys(query for _, query in lanes)),
                       tuple(dict.fromkeys(keywords)), intent, tuple(lanes))
 
@@ -286,7 +332,8 @@ def _vector_scores(rows, phrases):
 
 
 def _evidence_features(chunk, plan, terms, topics):
-    heading = _normalize(' '.join((chunk.chapter_path or chunk.section).split(' / ')[-2:]))
+    path = (chunk.chapter_path or chunk.section).split(' / ')[-2:]
+    heading = _normalize(' '.join([chunk.title or '', *path]))
     passage = _normalize(chunk.original_text or chunk.summary)
     if passage.startswith('表格:'):
         # Footnotes provide units and applicability for a matching row. An
@@ -295,6 +342,13 @@ def _evidence_features(chunk, plan, terms, topics):
     body_matches = {code for code in plan.indicators
                     if chunk.indicator_code == code or _mentions(passage, terms[code])}
     heading_matches = {code for code in plan.indicators if _mentions(heading, terms[code])}
+    # A bilirubin-pattern section can support differentiating an abnormal total
+    # result even if it describes fractions instead of repeating the lab name.
+    if ('tbil' in plan.indicators and plan.intent in ('review', 'cause', 'management')
+            and re.search(r'胆红素分型|高胆红素血症|isolated raised bilirubin|hyperbilirubin(?:a)?emia', heading)
+            and re.search(r'非结合胆红素|结合胆红素|间接胆红素|unconjugated bilirubin|conjugated bilirubin', passage)):
+        body_matches.add('tbil')
+        heading_matches.add('tbil')
     # A section heading can identify a subject, but the passage must mention
     # the actual measurement to count as coverage for that indicator.
     topic_body = any(_mentions(passage, topics[group]) for group in topics)
@@ -311,19 +365,104 @@ def _evidence_features(chunk, plan, terms, topics):
     return body_matches, heading_matches, topic_body, topic_heading, clinical
 
 
-def retrieve_report(db, question, findings, profile, *, facts=(), limit=None):
+_TABLE_NUMBER = re.compile(r'(?:\btable\s*|表\s*)([0-9]+[a-z]?)(?![a-z0-9])', re.I)
+
+
+def table_evidence_type(caption):
+    normalized = _normalize(caption)
+    if re.search(r'risk.enhanc|风险增强|危险增强', normalized):
+        return 'risk_enhancer'
+    if re.search(r'reference standard|reference value|参考标准|参考值', normalized):
+        return 'population_reference'
+    return None
+
+
+def expand_referenced_tables(db, found, rows, plan, question, profile, facts, abnormal):
+    """Expose each complete, approved table as one citation within its document version."""
+    references = {(item['document_id'], ref.casefold()) for item in found
+                  for ref in _TABLE_NUMBER.findall(item['excerpt'])}
+    # A relevant guideline passage can discuss risk without naming its table.
+    # Search its reviewed tables for the actual clinical question as well.
+    documents = {item['document_id'] for item in found}
+    targets = {code: indicator_terms(code) for code in abnormal if code in CATALOG}
+    best = {}
+    groups = {}
+    for chunk, document in rows:
+        location = chunk.location or {}
+        if location.get('kind') != 'table':
+            continue
+        caption = (chunk.original_text or chunk.summary).splitlines()[0]
+        match = _TABLE_NUMBER.search(caption)
+        if not match or document.id not in documents:
+            continue
+        number = match[1].casefold()
+        purpose = table_evidence_type(caption)
+        if purpose and targets:
+            body = _normalize(chunk.original_text or chunk.summary)
+            hits = sum(_mentions(body, synonyms) for synonyms in targets.values())
+            if hits and (purpose not in best or hits > best[purpose][0]):
+                best[purpose] = (hits, document.id, number)
+        groups.setdefault((document.id, caption, location.get('block_start')), []).append((chunk, document))
+    references.update((doc_id, number) for _, doc_id, number in best.values())
+    for (doc_id, caption, block), parts in groups.items():
+        if block is None or (doc_id, _TABLE_NUMBER.search(caption)[1].casefold()) not in references:
+            continue
+        # Existing imports also have block_start and part. Inspect all sibling IDs so a
+        # withdrawn or unreviewed row cannot silently turn into a complete table.
+        ids = set(db.scalars(select(kb.KnowledgeChunk.id).where(
+            kb.KnowledgeChunk.document_id == doc_id,
+            kb.KnowledgeChunk.location['block_start'].as_integer() == block,
+            kb.KnowledgeChunk.location['kind'].as_string() == 'table')))
+        part_numbers = [chunk.location.get('part') for chunk, _ in parts]
+        complete = (ids == {chunk.id for chunk, _ in parts}
+                    and set(part_numbers) == set(range(len(parts)))
+                    and all(chunk.location.get('part_count', len(parts)) == len(parts) for chunk, _ in parts))
+        for chunk, document in parts:
+            scope = _special_scope(chunk, document, plan, question, profile)
+            if (population_exclusion(chunk, document, profile) or scope not in (None, 'risk_group_unspecified')
+                    or not set(chunk.required_facts or []).issubset(facts)):
+                complete = False
+        if not complete:
+            continue
+        ordered = sorted(parts, key=lambda pair: pair[0].location['part'])
+        first, document = ordered[0]
+        table = kb.source(first, document)
+        # One citation represents one table. Keep every row in order, and show
+        # repeated column headers and notes just once in both the model and UI.
+        headers, body, notes = [], [], []
+        for chunk, _ in ordered:
+            for line in (chunk.original_text or chunk.summary).splitlines():
+                if line.startswith(('表格：', '列标题：')):
+                    if line not in headers:
+                        headers.append(line)
+                elif line.startswith(('脚注：', '注：')):
+                    if line not in notes:
+                        notes.append(line)
+                else:
+                    body.append(line)
+        table.update(excerpt='\n'.join([*headers, *body, *notes]), table_chunk_ids=sorted(ids),
+                     applicability='结合表题、单位及脚注，仅在符合表中人群和条件时用于个人判断。' + (first.applicability or ''))
+        if purpose := table_evidence_type(caption):
+            table['evidence_types'] = [purpose]
+        found[:] = [item for item in found if item['chunk_id'] not in ids]
+        found.append(table)
+
+
+def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ranking=None, joint_focus=False):
     """Recall by medical phrases and cosine, then rerank with passage-level support."""
     kb._retrieval_mode.set('lexical')
     add_risk_slot = limit is None and 'KNOWLEDGE_TOP_K' not in os.environ
     limit = max(1, min(5, limit if limit is not None else int(os.getenv('KNOWLEDGE_TOP_K', '4'))))
-    plan = plan_search(question, findings, profile)
+    plan = plan_search(question, findings, profile, joint_focus=joint_focus)
+    ranking = ranking or os.getenv('KNOWLEDGE_REPORT_RANKING', 'rule')
     threshold = RERANK_MIN_SCORE
     audit = {'rerank_version': RERANK_VERSION, 'threshold': threshold, 'intent': plan.intent,
              'indicators': list(plan.indicators), 'borderline_indicators': list(plan.borderline),
              'topics': list(plan.groups), 'queries': list(plan.phrases),
              'query_lanes': [{'scope': scope, 'query': query} for scope, query in plan.lanes],
              'keywords': list(plan.keywords), 'recall': [], 'selected': [], 'uncovered': list(plan.indicators),
-             'excluded_by_population': {}, 'filtered_examples': [], 'retrieval_mode': 'lexical'}
+             'excluded_by_population': {}, 'filtered_examples': [], 'retrieval_mode': 'lexical',
+             'ranking_requested': ranking, 'ranking_used': 'rule'}
     if not plan.phrases:
         return [], audit
     rows = list(db.execute(kb.active_chunks().where(kb.KnowledgeChunk.retrievable.is_(True))
@@ -350,7 +489,7 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None):
     for code in plan.indicators:
         for identifier, rank in _fulltext_ranks(db, terms[code]).items():
             lexical_native[identifier] = min(rank, lexical_native.get(identifier, rank))
-    cosine, vector_ranks = _vector_scores(eligible, plan.phrases)
+    cosine, vector_ranks = ({}, {}) if ranking == 'lexical' else _vector_scores(eligible, plan.phrases)
     mode = 'hybrid' if cosine else 'lexical'
     kb._retrieval_mode.set(mode)
 
@@ -408,14 +547,35 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None):
     audit['retrieval_mode'] = mode
     audit['candidate_count'] = len(ranked)
     approved = [row for row in ranked if row[0]['passes']]
+    if ranking == 'cross_encoder' and len(approved) > 1:
+        head = approved[:knowledge_rerank.TOP_CANDIDATES]
+        passages = [f'{row[0]["chapter"]}\n{(row[3].original_text or row[3].summary)[:700]}' for row in head]
+        scores = knowledge_rerank.score_passages(question[:800], passages)
+        if scores is not None:
+            for row, score in zip(head, scores):
+                row[0]['cross_encoder_score'] = round(score, 5)
+            reranked = [row for _, row in sorted(zip(scores, head), key=lambda pair: -pair[0])]
+            approved = reranked + approved[len(head):]
+            audit['ranking_used'] = knowledge_rerank.MODEL
+        else:
+            audit['ranking_fallback'] = 'model_unavailable'
     ordered = [max((row for row in approved if code in row[0]['matches']),
-                   key=lambda row: row[1] + (0.06 if code in row[0]['heading_matches'] else 0), default=None)
+                   key=(lambda row: (row[0].get('cross_encoder_score', float('-inf')), row[1] +
+                                     (0.06 if code in row[0]['heading_matches'] else 0))), default=None)
                for code in plan.indicators]
     joint = next((row for row in approved if len(row[0]['matches']) >= 2
                   and set(row[0]['evidence_types']).intersection(('risk_enhancer', 'risk_stratification', 'treatment_target'))), None)
     audit['joint_candidate'] = joint[0]['id'] if joint else None
+    direct_risk = None
+    if len(findings) == 1 and plan.intent in ('review', 'management'):
+        current = [row for row in selected_report_values(findings[0]) if row['finding'] == '高于报告参考范围']
+        if current:
+            direct_risk = next((row for row in approved if 'risk_stratification' in row[0]['evidence_types']
+                                and meets_direct_risk_floor(row[3].original_text or row[3].summary, current)), None)
+    audit['direct_risk_candidate'] = direct_risk[0]['id'] if direct_risk else None
     found, seen, covered = [], set(), set()
-    for row in [*filter(None, ordered), *([joint] if joint else []), *approved]:
+    leading = [direct_risk, joint, *ordered] if joint_focus else [direct_risk, *ordered, joint]
+    for row in [*filter(None, leading), *approved]:
         entry, _, _, chunk, document = row
         key = (document.id, chunk.chapter_path or chunk.section, tuple(entry['matches']))
         if key in seen:
@@ -444,6 +604,8 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None):
             if entry not in audit['recall']:
                 audit['recall'].append(entry)
             audit['risk_candidate'] = item['id']
+    abnormal = {code for finding in findings for code in finding.get('abnormal_codes', ())}
+    expand_referenced_tables(db, found, rows, plan, question, profile, facts, abnormal)
     audit['selected'] = [item['id'] for item in found]
     for entry in audit['recall']:
         if entry['reason'] == 'eligible':

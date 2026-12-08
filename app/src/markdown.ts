@@ -5,7 +5,7 @@ type CitationRenderer = (id: string) => VNodeChild | undefined
 
 export function inlineMarkdown(text: string, depth = 0, citation?: CitationRenderer): VNodeChild[] {
   if (depth > 8) return [text]
-  const pattern = /(`[^`\n]+`|\*\*[^\n]+?\*\*|__[^\n]+?__|\*[^*\n]+\*|\[[^\]\n]+\]\([^\s)]+\)|\[(?:KB|REPORT)-\d+\]|\n)/g
+  const pattern = /(`[^`\n]+`|\*\*[^\n]+?\*\*|__[^\n]+?__|\*[^*\n]+\*|\[[^\]\n]+\]\([^\s)]+\)|\[(?:KB|REPORT|FACT)-\d+\]|\n)/g
   const nodes: VNodeChild[] = []
   let last = 0
   for (const match of text.matchAll(pattern)) {

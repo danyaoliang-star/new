@@ -32,7 +32,9 @@ class ChatStreamResponse(StreamingResponse):
                 result = self.work(sender.send)
                 event = {'type': 'complete', **result}
             except HTTPException as exc:
-                event = {'type': 'error', 'message': str(exc.detail)}
+                detail = exc.detail
+                message = detail.get('message') if isinstance(detail, dict) else detail
+                event = {'type': 'error', 'message': str(message or '小康暂时无法完成回答，请重试。')}
             except Exception as exc:
                 logger.warning('Assistant stream failed (%s)', type(exc).__name__)
                 event = {'type': 'error', 'message': '小康暂时无法完成回答，请重试。'}

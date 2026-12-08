@@ -3,7 +3,7 @@ import os
 import unittest
 
 os.environ['HEALTH_TEST_PROVIDER'] = 'android'
-import verify_apple_health as shared
+from backend import verify_apple_health as shared
 
 
 class AndroidHealthTests(shared.HealthTests):

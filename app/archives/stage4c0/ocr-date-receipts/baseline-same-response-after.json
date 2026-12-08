@@ -1,0 +1,29 @@
+{
+  "report_name": {
+    "test_name": "血脂检测",
+    "test_name_source": "indicators",
+    "test_name_evidence": [
+      "低密度脂蛋白胆固醇",
+      "高密度脂蛋白胆固醇"
+    ]
+  },
+  "rows_unchanged": true,
+  "before": {
+    "report_date": null,
+    "date_candidates": [],
+    "ocr_text": "【云端表格识别】\n第 1 页\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00"
+  },
+  "after": {
+    "report_date": "2025-08-14",
+    "date_candidates": [
+      {
+        "date": "2025-08-14",
+        "label": "Report date",
+        "page": 1,
+        "score": 100,
+        "snippet": "Report date: 2025-08-14"
+      }
+    ],
+    "ocr_text": "【云端表格识别】\n第 1 页\nReport date: 2025-08-14\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00"
+  }
+}

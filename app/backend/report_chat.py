@@ -24,6 +24,15 @@ _MEDICAL_REQUEST = re.compile(
     r'解读|分析|解一下|有什么异常|哪里异常|是否异常|严重吗|是什么病|怎么治|有什么风险|是否确诊'
     r'|(?:偏高|偏低|升高|降低).{0,8}(?:怎么办|严重吗|怎么降|怎么治)',
 )
+_REPORT_OBJECT = r'(?:体检报告|检查报告|化验报告|报告|化验单|检查单|检验单|体检|化验结果)'
+_REPORT_ACTION = re.compile(
+    rf'(?:分析|解读|对比|比较|解一下|看(?:看|一看|一下|下)?(?!到|见|过|了))[^。！？；;]{{0,24}}{_REPORT_OBJECT}'
+    rf'|{_REPORT_OBJECT}(?:里的?|中的?)?[^。！？；;]{{0,20}}(?:有什么异常|哪里异常|是否异常|有问题吗|严重吗|什么意思|怎么解读|怎么分析)')
+
+
+def explicit_report_analysis_intent(question):
+    """Use the report as the object of analysis, not just a reported source."""
+    return bool(_REPORT_ACTION.search(question))
 
 
 def report_followup_intent(question):

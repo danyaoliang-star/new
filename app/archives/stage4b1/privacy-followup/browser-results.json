@@ -1,0 +1,98 @@
+{
+  "result": "PASS",
+  "modelMode": "controlled",
+  "start": {
+    "model": 0,
+    "extraction": 0,
+    "ocr_pages": 0,
+    "records": 2,
+    "knowledge": 0,
+    "drafts": 0,
+    "model_http": 0
+  },
+  "end": {
+    "model": 0,
+    "extraction": 1,
+    "ocr_pages": 1,
+    "records": 13,
+    "knowledge": 0,
+    "drafts": 1,
+    "model_http": 0
+  },
+  "realExternalCalls": 0,
+  "viewports": {
+    "desktop": {
+      "width": 1240,
+      "height": 930
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844
+    }
+  },
+  "privacyTrace": [
+    {
+      "content": "仅在本地处理，不要将我的健康资料发送给外部AI",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "local_privacy",
+      "localOnly": true,
+      "hadModelDestination": false
+    },
+    {
+      "content": "帮我制定一个适合我的运动计划，每天最多只有五分钟",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "plan_create",
+      "localOnly": false,
+      "hadModelDestination": false
+    },
+    {
+      "content": "我这周倒班，凌晨两点才睡，运动时间不固定。",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "health_statement",
+      "localOnly": false,
+      "hadModelDestination": false
+    },
+    {
+      "content": "我父亲患有糖尿病，我母亲以前发生过脑梗。",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "memory",
+      "localOnly": false,
+      "hadModelDestination": false
+    },
+    {
+      "content": "我今天有什么运动计划？",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "plan_lookup",
+      "localOnly": false,
+      "hadModelDestination": false
+    },
+    {
+      "content": "仅在本地处理，帮我制定运动计划。我轮班，每天最多只有五分钟。",
+      "method": "POST",
+      "path": "/api/v1/members/3/assistant/messages",
+      "status": 200,
+      "mode": "plan_create",
+      "localOnly": true,
+      "hadModelDestination": false
+    }
+  ],
+  "sentControl": {
+    "model": 1,
+    "extraction": 1,
+    "ocr_pages": 1,
+    "records": 13,
+    "knowledge": 0,
+    "drafts": 1,
+    "model_http": 1
+  }
+}

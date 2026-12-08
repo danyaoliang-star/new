@@ -28,6 +28,7 @@ const server = http.createServer((req, res) => {
     const records = [record(-2000001, 2, '2025-02-03', 2.8, 'ocr'), record(11, 1, '2024-01-03', 3.5, 'confirmed')];
     const reports = [1, 2].map(id => ({ id, name: `fixture-${id}.png`, test_name: `血脂检查${id}`, status: id === 1 ? '已确认入档' : '待手动校对', mime: 'image/png', report_date: id === 1 ? '2024-01-03' : '2025-02-03', date_source: 'ocr', date_candidates: [], ocr_status: 'done', created_at: '2025-02-03T08:00', indicators: [] }));
     let revision = 1;
+    let subject = 'unverified';
     await page.route('**/api/v1/**', async route => {
       const req = route.request(), url = new URL(req.url()), p = url.pathname;
       let data = [];
@@ -39,12 +40,17 @@ const server = http.createServer((req, res) => {
       else if (p.endsWith('/assistant/status')) data = { configured: false };
       else if (p.endsWith('/assistant/conversations')) data = [{ id: 1, title: '测试对话' }];
       else if (p.endsWith('/reports/1/review')) data = {
-        revision, report_date: reports[0].report_date, ocr_status: 'done', catalog,
+        revision, subject_status: subject, report_date: reports[0].report_date, ocr_status: 'done', catalog,
         candidates: [{ name: catalog.ldl.name, code: 'ldl', value: '3.5', unit: 'mmol/L', ref_low: 0, ref_high: 3.12, reference: '0-3.12', condition: '未注明', suggested: true, source_index: 0, source: '合成测试原文' }],
         existing_records: [records[1]], confirmation: { report_date: reports[0].report_date, confirmed_at: '2025-02-03', records: [records[1]] },
-        data_states: [{ source_index: 0, state: revision === 1 ? 'confirmed' : 'corrected', issues: [] }], duplicate: null,
+        data_states: [{ source_index: 0, state: records[1].data_state, issues: [] }], duplicate: null,
       };
-      else if (p.endsWith('/reports/1/confirm')) {
+      else if (p.endsWith('/reports/1/subject')) {
+        assert.equal(req.method(), 'PUT');
+        assert.equal(req.postDataJSON().revision, revision);
+        subject = req.postDataJSON().state;
+        data = { revision: ++revision, subject_status: subject };
+      } else if (p.endsWith('/reports/1/confirm')) {
         writes.push({ method: req.method(), body: req.postDataJSON() });
         records[1].value = req.postDataJSON().items[0].value;
         records[1].data_state = 'corrected'; records[1].source_kind = '已修正'; revision++;
@@ -75,6 +81,9 @@ const server = http.createServer((req, res) => {
     await page.locator('.folder-report').filter({ hasText: '血脂检查1' }).click();
     await page.getByRole('button', { name: '查看已入档指标', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '报告指标校对' });
+    await dialog.getByText(/报告可以单独解读/).waitFor();
+    await dialog.getByRole('button', { name: '确认原件属于测试成员' }).click();
+    await dialog.getByText(/已核对受检者为测试成员/).waitFor();
     await dialog.getByRole('button', { name: '修正历史指标' }).click();
     assert(await dialog.getByRole('button', { name: '让小康解读报告' }).isEnabled());
     await dialog.getByRole('textbox', { name: '结果 1', exact: true }).fill('2.6');
@@ -117,7 +126,7 @@ const server = http.createServer((req, res) => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.getByText('妈妈的病历夹', { exact: true }).waitFor();
     releaseUpload();
-    await page.getByText('已为测试成员归档 2 份新报告，正在本地识别').waitFor();
+    await page.getByText('已为测试成员归档 2 份新报告，等待 DeepSeek 识别').waitFor();
     assert.deepEqual(uploadedTo, [1, 1]);
     assert.deepEqual(errors, []);
     console.log('PASS: OCR/manual trends, audited PUT correction, draft-aware back navigation, and a two-file upload staying with the original member.');

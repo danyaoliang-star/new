@@ -11,11 +11,15 @@ import LifestyleAdvice from './LifestyleAdvice.vue'
 const props = defineProps<{
   memberId: number; today: string; plans: Plan[]; canRead: boolean; canWrite: boolean; canSupervise: boolean
   request: (path: string, options?: RequestInit) => Promise<any>; refresh: () => Promise<void>; refreshKey: number
+  initialWeek?: string
+  initialReportId?: number | null
+  chatSeed?: { text: string; localOnly: boolean; messageId: number }
+  reviewCardId?: number
 }>()
-const emit = defineEmits<{ reports: [] }>()
+const emit = defineEmits<{ reports: []; report: [id: number] }>()
 const tabs = ['今日', '日历', '我的计划'] as const
 const tab = ref<typeof tabs[number]>('今日')
-const panel = ref<'choose' | 'templates' | 'create' | 'edit' | 'weekly' | 'reports' | 'wizard' | null>(null)
+const panel = ref<'choose' | 'templates' | 'create' | 'edit' | 'weekly' | 'reports' | 'wizard' | null>(props.initialReportId || props.chatSeed ? 'wizard' : props.initialWeek ? 'weekly' : null)
 const canManage = computed(() => props.canWrite && props.canSupervise)
 const mode = ref<'week' | 'month'>('week')
 const selected = ref(props.today)
@@ -86,7 +90,7 @@ const emptyPlan = () => ({
 const planForm = ref<ReturnType<typeof emptyPlan>>()
 const editing = ref<Plan>()
 const detail = ref<number>()
-const healthBasis = ref<{ planId: number; goal: string; evidence: { id: number; name: string; date: string; value: number; unit: string }[] }>()
+const healthBasis = ref<{ planId: number; goal: string; basis: string; report_ids?: number[]; evidence_stale?: boolean; adjustment?: { previous: { start: string; end: string; revision: number }, confirmed_at: string }; evidence: { id: number; name: string; date: string; value: number; unit: string }[] }>()
 function showHealthBasis(plan: Plan) {
   void run(async () => {
     const basis = await props.request(base.value + '/' + plan.id + '/health-basis')
@@ -217,8 +221,10 @@ function saveLog(plan: Plan, quickState?: string, answer?: boolean) {
   const path = base.value + '/' + plan.id + '/logs/' + logDate.value
   const quickKey = quickState ? newRequestKey() : undefined
   const payload = quickState ? { state: quickState, answer, quick_key: quickKey } : {
-    ...logForm.value, amount: typeof logForm.value.amount === 'number' ? logForm.value.amount : null,
-    systolic: Number(logForm.value.systolic) || null, diastolic: Number(logForm.value.diastolic) || null,
+    ...logForm.value, amount: logForm.value.state === '完成' && typeof logForm.value.amount === 'number' ? logForm.value.amount : null,
+    systolic: logForm.value.state === '完成' ? Number(logForm.value.systolic) || null : null,
+    diastolic: logForm.value.state === '完成' ? Number(logForm.value.diastolic) || null : null,
+    answer: logForm.value.state === '完成' ? logForm.value.answer : null,
   }
   void mutate(path, 'PUT', { ...payload, revision: logFor(plan, logDate.value)?.revision ?? 0 }, result => {
     openLog.value = null
@@ -296,9 +302,10 @@ const displayTime = (value?: string | null) => value
       <div v-if="panel" ref="region" class="plan-stack">
         <button class="text-link plan-back" :disabled="busy" @click="showPanel(null)">‹ 返回{{ tab }}</button>
         <PlanWeekly v-if="panel === 'weekly'" :member-id="memberId" :can-write="canManage" :can-read="canRead"
-          :can-supervise="canSupervise" :request="request" :refresh-key="refreshKey" @changed="run(refresh)" />
+          :can-supervise="canSupervise" :request="request" :refresh-key="refreshKey" :initial-week="initialWeek"
+          :review-card-id="reviewCardId" @changed="run(refresh)" />
         <PlanWizard v-else-if="panel === 'wizard'" :member-id="memberId" :today="today"
-          :request="request" @changed="run(refresh)" />
+          :initial-report-id="initialReportId" :chat-seed="chatSeed" :request="request" @changed="run(refresh)" />
         <LifestyleAdvice v-else-if="panel === 'reports'" :member-id="memberId" :can-read="canRead"
           :can-write="canManage" :can-supervise="canSupervise" :request="request" @changed="run(refresh)" @reports="emit('reports')" />
         <section v-else-if="panel === 'choose'" class="card plan-stack">
@@ -429,14 +436,17 @@ const displayTime = (value?: string | null) => value
               <p>计划周期 {{ plan.start }} 至 {{ plan.end }}</p>
               <p v-if="plan.note">{{ plan.note }}</p>
               <p v-if="plan.basis" class="muted">制定依据 · {{ plan.basis }}</p>
-              <button v-if="canRead && plan.wizard_draft_id && healthBasis?.planId !== plan.id" class="text-link"
+              <button v-if="canRead && (plan.wizard_draft_id || plan.has_adjustment) && healthBasis?.planId !== plan.id" class="text-link"
                 :disabled="busy" @click="showHealthBasis(plan)">查看生成时使用的健康依据</button>
               <div v-if="canRead && healthBasis?.planId === plan.id" class="plan-stack">
                 <p>生成目标 · {{ healthBasis.goal }}</p>
+                <p v-if="healthBasis.adjustment">调整前第 {{ healthBasis.adjustment.previous.revision }} 版 · {{ healthBasis.adjustment.previous.start }} 至 {{ healthBasis.adjustment.previous.end }} · 于 {{ displayTime(healthBasis.adjustment.confirmed_at) }} 确认。{{ healthBasis.basis }}</p>
+                <p v-if="healthBasis.evidence_stale" class="muted">来源已更新，以下为确认计划时保存的依据。</p>
                 <ul v-if="healthBasis.evidence.length" class="plan-history">
                   <li v-for="item in healthBasis.evidence" :key="item.id">{{ item.date }} · {{ item.name }} {{ item.value }} {{ item.unit }}</li>
                 </ul>
                 <p v-else class="muted">该任务依据所选目标和偏好生成。</p>
+                <button v-for="id in healthBasis.report_ids || []" :key="id" class="text-link" @click="emit('report', id)">查看关联报告 #{{ id }}</button>
               </div>
               <p v-if="plan.reminder_time" class="muted">站内提醒 {{ plan.reminder_time }}</p>
               <p v-if="plan.ended_on" class="muted">有效排期截至 {{ plan.ended_on }}</p>
@@ -482,9 +492,9 @@ const displayTime = (value?: string | null) => value
               <p v-if="!plannedOn(activeTask, logDate)" class="muted">该日期没有安排此任务。</p>
               <p v-else-if="logFor(activeTask, logDate)" class="goal-meta">正在编辑该日已有记录</p>
               <div class="plan-actions" role="group" aria-label="执行状态">
-                <button type="button" v-for="state in modeFor(activeTask) === 'completion' ? statusOptions : ['完成','跳过']" :key="state" class="secondary" :aria-pressed="logForm.state === state" @click="logForm.state = state">{{ state === '完成' && modeFor(activeTask) !== 'completion' ? '填写记录' : label(state) }}</button>
+                <button type="button" v-for="state in statusOptions" :key="state" class="secondary" :aria-pressed="logForm.state === state" @click="logForm.state = state">{{ state === '完成' && modeFor(activeTask) !== 'completion' ? '填写记录' : label(state) }}</button>
               </div>
-              <template v-if="logForm.state !== '跳过'">
+              <template v-if="logForm.state === '完成'">
                 <div v-if="modeFor(activeTask) === 'yes_no'" class="plan-actions" role="group" aria-label="实际结果">
                   <button v-for="answer in [true,false]" :key="String(answer)" type="button" class="secondary" :aria-pressed="logForm.answer === answer" @click="logForm.answer = answer">{{ answer ? '是' : '否' }}</button>
                 </div>
@@ -499,9 +509,9 @@ const displayTime = (value?: string | null) => value
                 <label v-if="modeFor(activeTask) === 'completion' && logForm.amount != null">单位<input v-model="logForm.unit" maxlength="24"></label>
               </template>
               <label>{{ modeFor(activeTask) === 'record' && activeTask.kind === '饮食' ? '饮食内容' : modeFor(activeTask) === 'record' ? '记录内容' : '备注或原因' }}
-                <textarea v-model.trim="logForm.note" :required="modeFor(activeTask) === 'record' && logForm.state !== '跳过'" maxlength="500" rows="2"/>
+                <textarea v-model.trim="logForm.note" :required="['部分完成','未完成'].includes(logForm.state) || (modeFor(activeTask) === 'record' && logForm.state === '完成')" maxlength="500" rows="2"/>
               </label>
-              <button class="primary" :disabled="busy || !plannedOn(activeTask,logDate) || (modeFor(activeTask) === 'yes_no' && logForm.state !== '跳过' && logForm.answer == null)">保存记录</button>
+              <button class="primary" :disabled="busy || !plannedOn(activeTask,logDate) || (modeFor(activeTask) === 'yes_no' && logForm.state === '完成' && logForm.answer == null)">保存记录</button>
             </form>
             <template v-if="logFor(activeTask, logDate)">
               <button class="text-link" :disabled="busy" @click="history ? history = null : showHistory(activeTask!)">{{ history ? '收起修改历史' : '查看修改历史' }}</button>

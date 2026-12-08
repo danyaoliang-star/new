@@ -1,0 +1,21 @@
+{
+  "case": "missing",
+  "expected_date": null,
+  "calls": [
+    {
+      "status": 503,
+      "elapsed_ms": 16673,
+      "raw_json": [
+        {
+          "error": {
+            "code": 503,
+            "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+            "status": "UNAVAILABLE"
+          }
+        }
+      ]
+    }
+  ],
+  "error": "Gemini 暂时无法处理这页报告。",
+  "elapsed_ms": 16727
+}

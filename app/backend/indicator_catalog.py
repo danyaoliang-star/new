@@ -10,6 +10,7 @@ CATALOG = {
     'glucose': {'name': '葡萄糖', 'unit': 'mmol/L', 'group': '血糖'},
     'hba1c': {'name': '糖化血红蛋白', 'unit': '%', 'group': '血糖'},
     'ldl': {'name': '低密度脂蛋白胆固醇', 'unit': 'mmol/L', 'group': '血脂'},
+    'sdldl': {'name': '小而密低密度脂蛋白胆固醇', 'unit': 'mmol/L', 'group': '血脂'},
     'hdl': {'name': '高密度脂蛋白胆固醇', 'unit': 'mmol/L', 'group': '血脂'},
     'tg': {'name': '甘油三酯', 'unit': 'mmol/L', 'group': '血脂'},
     'tc': {'name': '总胆固醇', 'unit': 'mmol/L', 'group': '血脂'},
@@ -90,7 +91,7 @@ def canonical_unit(value):
 
 
 UNIT_FACTORS = {
-    'ldl': {'mg/dL': 1 / 38.67}, 'hdl': {'mg/dL': 1 / 38.67},
+    'ldl': {'mg/dL': 1 / 38.67}, 'sdldl': {'mg/dL': 1 / 38.67}, 'hdl': {'mg/dL': 1 / 38.67},
     'tc': {'mg/dL': 1 / 38.67}, 'tg': {'mg/dL': 1 / 88.57},
     'glucose': {'mg/dL': 1 / 18.018}, 'fbg': {'mg/dL': 1 / 18.018},
     'apob': {'g/L': 100}, 'apoa1': {'mg/dL': 0.01}, 'creatinine': {'mg/dL': 88.4},
@@ -142,7 +143,7 @@ def quality_issues(row):
     if value is None or value < 0 or (code in ('sbp', 'dbp', 'weight') and value == 0):
         return ['数值格式或正负号不合理']
     # Deliberately broad input guards. An out-of-reference value is NOT an OCR error.
-    maximum = 100 if code in ('ldl', 'hdl', 'tc', 'tg', 'glucose', 'fbg', 'ag') else 1000000
+    maximum = 100 if code in ('ldl', 'sdldl', 'hdl', 'tc', 'tg', 'glucose', 'fbg', 'ag') else 1000000
     if value > maximum:
         return ['数值数量级明显异常，请核对小数点及单位']
     low, high = normalized['ref_low'], normalized['ref_high']

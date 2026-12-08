@@ -1,0 +1,99 @@
+{
+  "case": "two_page_pdf",
+  "expected_date": "2025-11-25",
+  "calls": [
+    {
+      "status": 200,
+      "elapsed_ms": 2464,
+      "raw_json": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [\n    \"采样日期：2025.11.24\"\n  ],\n  \"rows\": [\n    {\n      \"name\": \"LDL-C\",\n      \"value\": \"3.25\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"0.00-3.40\"\n    }\n  ]\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3s030ofAqvRY8bmZiy3cGKh4+YiHHNWAgVJyhnQtSomEnVpuCtVL7QMPO9+V+Ip/P8Tfjm8+l/MhLEDjvo2DHnJYXB0G6KPPQuHfl9ix8eJ96jSrpvgtZxzKwezbHvGCDWdh3tRf7tOTT95PMzWU/CRFOqnxJQVyzBjt8MYAseG4hW3omKoXeoxVY+egtKsAWlsLUy2zZCJ99H3PPo="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709716,
+        "id": "U50Xa_SkCfWe0-kPv9DMyQM",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 91,
+          "prompt_tokens": 1363,
+          "total_tokens": 1454
+        }
+      }
+    },
+    {
+      "status": 200,
+      "elapsed_ms": 8720,
+      "raw_json": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [\n    \"Report Date: November 25, 2025\"\n  ],\n  \"rows\": [\n    {\n      \"name\": \"HDL-C\",\n      \"value\": \"1.32\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"1.00-2.00\"\n    }\n  ]\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3ugHVlwVvcudbD9XwKDEJwNQOk/m33EMQ12OnooPXsq7wHGLl2T9BRfqpliMLoUN5Iq//IxB9kU0x1WJwhv1AU1jNR3xPcX64NDjsOoMCovQZArlQrVGKjXuipCtDlcautWDdRk+P/CXHV3SJOiDdcZnZQvagjajeoEreeJ49p9FS3rzkHgiKddiW/lCktLPsKp9uTC7qKLh0xDgTk="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709725,
+        "id": "VZ0Xa_WrH5jV1e8PtPiYqQc",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 91,
+          "prompt_tokens": 1363,
+          "total_tokens": 1454
+        }
+      }
+    }
+  ],
+  "report_date": "2025-11-25",
+  "date_candidates": [
+    {
+      "date": "2025-11-25",
+      "label": "Report Date",
+      "page": 2,
+      "score": 100,
+      "snippet": "Report Date: November 25, 2025"
+    },
+    {
+      "date": "2025-11-24",
+      "label": "采样日期",
+      "page": 1,
+      "score": 80,
+      "snippet": "采样日期:2025.11.24"
+    }
+  ],
+  "ocr_text": "【云端表格识别】\n第 1 页\n采样日期：2025.11.24\nLDL-C | 3.25 | mmol/L | 0.00-3.40\n\n第 2 页\nReport Date: November 25, 2025\nHDL-C | 1.32 | mmol/L | 1.00-2.00",
+  "report_name": {
+    "test_name": "血脂检测",
+    "test_name_source": "indicators",
+    "test_name_evidence": [
+      "低密度脂蛋白胆固醇",
+      "高密度脂蛋白胆固醇"
+    ]
+  },
+  "row_sources": [
+    "LDL-C | 3.25 | mmol/L | 0.00-3.40",
+    "HDL-C | 1.32 | mmol/L | 1.00-2.00"
+  ],
+  "rows_match": true,
+  "date_match": true,
+  "elapsed_ms": 11623
+}

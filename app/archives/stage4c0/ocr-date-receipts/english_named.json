@@ -1,0 +1,62 @@
+{
+  "case": "english_named",
+  "expected_date": "2025-11-19",
+  "calls": [
+    {
+      "status": 200,
+      "elapsed_ms": 12290,
+      "raw_json": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [\n    \"Report date: 19 November 2025\"\n  ],\n  \"age_years\": null,\n  \"sex\": null,\n  \"rows\": [\n    {\n      \"name\": \"LDL-C\",\n      \"value\": \"3.25\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"0.00-3.40\"\n    },\n    {\n      \"name\": \"HDL-C\",\n      \"value\": \"1.32\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"1.00-2.00\"\n    }\n  ]\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3v8syJkFcOJO1HuVVj9PASoJbcEbl7ce6HXg4K9sYhJo4mRJJkM2Kkays6DRyRyRttUw8/Yx/FpHCD9Yu54rc1eGT82I7pswgEpWT/M2V31H9gw3WY8MbJ77/A3CT5WxZq1xUYA2Khgse0+uD+vzvEypR/NG0eNyDhLXwiT2Bj7hE1TBqoOTdI9bwTt8IcjmpzgRbArBYGPNX3tqBo="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709671,
+        "id": "G50Xa7myL8Sq1e8Pp5atsA4",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 159,
+          "prompt_tokens": 1363,
+          "total_tokens": 1522
+        }
+      }
+    }
+  ],
+  "report_date": "2025-11-19",
+  "date_candidates": [
+    {
+      "date": "2025-11-19",
+      "label": "Report date",
+      "page": 1,
+      "score": 100,
+      "snippet": "Report date: 19 November 2025"
+    }
+  ],
+  "ocr_text": "【云端表格识别】\n第 1 页\nReport date: 19 November 2025\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00",
+  "report_name": {
+    "test_name": "血脂检测",
+    "test_name_source": "indicators",
+    "test_name_evidence": [
+      "低密度脂蛋白胆固醇",
+      "高密度脂蛋白胆固醇"
+    ]
+  },
+  "row_sources": [
+    "LDL-C | 3.25 | mmol/L | 0.00-3.40",
+    "HDL-C | 1.32 | mmol/L | 1.00-2.00"
+  ],
+  "rows_match": true,
+  "date_match": true,
+  "elapsed_ms": 12346
+}

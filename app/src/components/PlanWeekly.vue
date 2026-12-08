@@ -1,24 +1,30 @@
 <script setup lang="ts">
-import { clinicalDay, planKinds } from '../health-overview'
+import { clinicalDay, planKinds, type TrendPoint } from '../health-overview'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PlanScheduleFields from './PlanScheduleFields.vue'
 import { ChevronLeft, ChevronRight, FileCheck2 } from 'lucide-vue-next'
 
 type Counts = { total: number; scheduled: number; done: number; missed: number; blank: number; rate: number | null }
 type Suggestion = { plan_id: number; text: string; basis?: Counts & { partial: number; skipped: number } }
-type DraftItem = { input_mode?: string; target_amount?: number | null; target_unit?: string | null; adjust_existing?: boolean; weekdays: number | null; reminder_time: string | null; suggestion?: Suggestion | null; source_plan_id: number; title: string; kind: string; note: string; start: string; end: string }
-type Draft = { id: number; week: string; state: string; revision: number; items: DraftItem[]; stale?: boolean; confirmed_plan_ids: number[] }
+type DraftItem = { input_mode?: string; target_amount?: number | null; target_unit?: string | null; adjust_existing?: boolean; weekdays: number | null; reminder_time: string | null; suggestion?: Suggestion | null; source_plan_id: number; title: string; kind: string; note: string; start: string; end: string; preference_kind?: string; reminder_preference?: { id: number; revision: number; time: string } | null; adjustment_reason?: string }
+type Draft = { id: number; week: string; state: string; revision: number; items: DraftItem[]; stale?: boolean; requires_read?: boolean; confirmed_plan_ids: number[] }
 type PlanRow = Counts & { id: number; title: string; kind: string; start: string; end: string; logs: { id: number; day: string; state: string }[] }
 type Execution = Counts & { partial: number; skipped: number; progress: number | null; recorded: number; record_rate: number | null; goal_rate: number | null; goal_met: number; goal_assessed: number }
-type Weekly = { explicit_missed: number; task_count: number; streak: number; record_rate_change: number | null; execution: Execution; daily: (Execution & { day: string })[]; categories: (Execution & { kind: string })[]; reasons: { plan_id: number; title: string; day: string; state: string; note: string | null }[]; week: string; end: string; through: string | null; source_hash: string; totals: Counts; plans: PlanRow[]; draft: Draft | null; ai: { stale: boolean; model: string; suggestions: Suggestion[] } | null }
-const props = defineProps<{ memberId: number; canWrite: boolean; canRead?: boolean; canSupervise: boolean; request: (path: string, options?: RequestInit) => Promise<any>; refreshKey?: number }>()
+type CareContext = {
+  trend: { latest: TrendPoint & { label?: string }; comparison: { from: TrendPoint; delta: number } | null }[]
+  goals: { id: number; code: string; condition: string; low: number | null; high: number | null }[]
+  followups: { id: number; title: string; state: string; due_date: string; result_date?: string; result_stale?: boolean }[]
+  result_reviews?: { id: string; purpose: string; date: string; label: string; value: number; unit: string; direction: 'above' | 'below'; reference_low: number | null; reference_high: number | null; goal_ids: number[]; monitoring_plan_ids: number[]; next_step: string }[]
+}
+type Weekly = { explicit_missed: number; task_count: number; streak: number; record_rate_change: number | null; execution: Execution; daily: (Execution & { day: string })[]; categories: (Execution & { kind: string })[]; reasons: { plan_id: number; title: string; day: string; state: string; note: string | null }[]; week: string; end: string; through: string | null; source_hash: string; totals: Counts; plans: PlanRow[]; draft: Draft | null; ai: { stale: boolean; model: string; suggestions: Suggestion[]; followup_focus?: { id: string; text: string } } | null; care_context?: CareContext }
+const props = defineProps<{ memberId: number; canWrite: boolean; canRead?: boolean; canSupervise: boolean; request: (path: string, options?: RequestInit) => Promise<any>; refreshKey?: number; initialWeek?: string; reviewCardId?: number }>()
 const emit = defineEmits<{ changed: [] }>()
 function iso(day: Date) {
   return [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-')
 }
 const now = new Date(clinicalDay() + 'T12:00:00')
 now.setDate(now.getDate() - (now.getDay() + 6) % 7)
-const week = ref(iso(now))
+const week = ref(props.initialWeek || iso(now))
 const report = ref<Weekly | null>(null)
 const draft = ref<Draft | null>(null)
 const loading = ref(false)
@@ -61,9 +67,9 @@ async function load(background = false) {
       props.request('/assistant/status').catch(() => null),
     ])
     if (requestId !== version) return
-    const editingDraft = background && draft.value?.state === 'draft' && data.draft?.state === 'draft' && draft.value.id === data.draft.id
+    const editingDraft = background && !data.draft?.requires_read && draft.value?.state === 'draft' && data.draft?.state === 'draft' && draft.value.id === data.draft.id
     if (editingDraft) {
-      if (report.value?.source_hash !== data.source_hash || draft.value!.revision !== data.draft.revision) {
+      if (report.value?.source_hash !== data.source_hash || draft.value!.revision !== data.draft.revision || data.draft.stale) {
         draft.value!.stale = true
       }
       report.value = data
@@ -99,7 +105,7 @@ async function run(task: (base: string, current: () => boolean) => Promise<void>
 async function organize() {
   if (!consent.value) return
   await run(async (base, current) => {
-    const result = await props.request(base + '/ai', { method: 'POST', body: JSON.stringify({ week: week.value, consent: consent.value, use_indicators: !!props.canRead && useIndicators.value, destination: model.value?.memory_destination }) })
+    const result = await props.request(base + '/ai', { method: 'POST', body: JSON.stringify({ week: week.value, consent: consent.value, use_indicators: !!props.canRead && useIndicators.value, destination: model.value?.memory_destination, review_card_id: week.value === props.initialWeek ? props.reviewCardId : undefined }) })
     if (current()) {
       const editing = draft.value?.state === 'draft' ? draft.value : null
       assign(result)
@@ -130,11 +136,21 @@ async function confirmDraft() {
     }
   })
 }
+async function rejectDraft() {
+  const active = draft.value
+  if (!active) return
+  await run(async (base, current) => {
+    const result = await props.request(base + `/drafts/${active.id}/reject`, {
+      method: 'POST', body: JSON.stringify({ revision: active.revision }),
+    })
+    if (current()) draft.value = result
+  })
+}
 function rate(value: number | null) {
   return value == null ? '暂无数据' : value + '%'
 }
 function refresh() { if (!busy.value && !loading.value) void load(true) }
-watch(() => [props.memberId, props.canSupervise, week.value], () => load(), { immediate: true })
+watch(() => [props.memberId, props.canRead, props.canSupervise, week.value], () => load(), { immediate: true })
 watch(() => props.refreshKey, refresh)
 onMounted(() => {
   window.addEventListener('focus', refresh)
@@ -190,10 +206,35 @@ onUnmounted(() => {
           <ul><li v-for="row in report.categories" :key="row.kind">{{ row.kind }} · 完成 {{ row.done }}/{{ row.total }} · 部分 {{ row.partial }} · 未完成 {{ row.missed }} · 跳过 {{ row.skipped }} · 未填 {{ row.blank }}</li></ul>
         </details>
         <details v-if="report.reasons.length">
-          <summary>执行原因和备注</summary>
+          <summary>用户记录的执行原因和备注</summary>
           <ul><li v-for="row in report.reasons" :key="row.plan_id + row.day">{{ row.day }} · {{ row.title }} · {{ row.state }} · {{ row.note || '未填写原因' }}</li></ul>
         </details>
       </section>
+      <section v-if="canRead && report.care_context?.result_reviews?.length" class="weekly-evidence">
+        <h3>需要核对的复查结果</h3>
+        <article v-for="result in report.care_context.result_reviews" :key="result.id">
+          <p><b>{{ result.purpose }} · {{ result.label }}</b> {{ result.date }} · {{ result.value }} {{ result.unit }}，{{ result.direction === 'above' ? '高于报告参考上限 ' + result.reference_high : '低于报告参考下限 ' + result.reference_low }}。</p>
+          <p class="muted" v-if="result.goal_ids.length || result.monitoring_plan_ids.length">可一并核对已登记的同指标目标和测量计划。</p>
+          <p>{{ result.next_step }}</p>
+          <p v-if="!report.ai?.stale && report.ai?.followup_focus?.id === result.id && report.ai.followup_focus.text !== result.next_step">小康建议 · {{ report.ai.followup_focus.text }}</p>
+        </article>
+      </section>
+      <details v-if="canRead && report.care_context" class="weekly-details">
+        <summary>新增指标、健康目标与复查进度</summary>
+        <ul v-if="report.care_context.trend.length">
+          <li v-for="row in report.care_context.trend" :key="row.latest.id">
+            {{ row.latest.label || row.latest.code }} · {{ row.latest.measured_at.slice(0, 10) }} · {{ row.latest.value }} {{ row.latest.unit }} · {{ row.latest.condition }}
+            <template v-if="row.comparison"> · 同条件记录 {{ row.comparison.from.measured_at.slice(0, 10) }} 为 {{ row.comparison.from.value }} {{ row.latest.unit }}</template>
+            <template v-else> · 暂无可比记录</template>
+          </li>
+        </ul>
+        <p v-else class="muted">本周暂无可用的新指标。</p>
+        <p v-if="report.care_context.goals.length" class="muted">当前健康目标 {{ report.care_context.goals.length }} 项，可在慢病跟踪查看来源和条件。</p>
+        <ul v-if="report.care_context.followups.length">
+          <li v-for="row in report.care_context.followups" :key="row.id">{{ row.title }} · {{ row.due_date }} · {{ { proposed: '待确认', pending: '待执行', postponed: '已延期', done: '已完成', cancelled: '已取消' }[row.state] || row.state }}<template v-if="row.result_date"> · 结果日期 {{ row.result_date }}</template><template v-if="row.result_stale"> · 关联结果待核对</template></li>
+        </ul>
+        <p class="muted">短期指标变化无法单独用于判断计划效果。</p>
+      </details>
       <div class="weekly-plans">
         <button v-for="plan in report.plans" :key="plan.id" class="weekly-plan" @click="selectedPlan = selectedPlan === plan.id ? null : plan.id">
           <span><b>{{ plan.title }}</b><small>计划 #{{ plan.id }} · {{ plan.kind }}</small></span>
@@ -209,14 +250,14 @@ onUnmounted(() => {
       <p v-if="!report.plans.length" class="muted">这一周没有安排计划。</p>
       <details v-if="report.plans.length && report.totals.total" class="weekly-ai">
         <summary>小康执行建议</summary>
-        <p v-if="report.ai?.stale" class="muted">打卡已变化，请重新整理建议。</p>
+        <p v-if="report.ai?.stale" class="muted">执行记录或健康资料已更新，请重新整理建议。</p>
         <div v-if="report.ai && !report.ai.stale" class="weekly-suggestions">
           <p v-for="suggestion in report.ai.suggestions" :key="suggestion.plan_id"><b>{{ report.plans.find(plan => plan.id === suggestion.plan_id)?.title }}</b> · {{ suggestion.text }}<small v-if="suggestion.basis">已完成 {{ suggestion.basis.done }}/{{ suggestion.basis.total }} · 部分完成 {{ suggestion.basis.partial }} · 明确未完成 {{ suggestion.basis.missed }} · 跳过 {{ suggestion.basis.skipped }} · 未填 {{ suggestion.basis.blank }}</small></p>
         </div>
         <template v-if="model?.configured">
-          <p class="muted">整理时将本周计划标题、分类、执行统计，以及生活习惯任务的目标与排期发送给 {{ model.model }}（{{ model.memory_destination }}）。</p>
-          <label v-if="canRead" class="weekly-consent"><input v-model="useIndicators" type="checkbox" :disabled="busy"> 同时参考本周最近 7 条手动指标（日期、数值和单位）</label>
-          <label class="weekly-consent"><input v-model="consent" type="checkbox" :disabled="busy">允许发送本周计划与统计</label>
+          <p class="muted">整理时将本周计划、执行统计和填写的生活习惯执行原因发送给 {{ model.model }}（{{ model.memory_destination }}）。</p>
+          <label v-if="canRead" class="weekly-consent"><input v-model="useIndicators" type="checkbox" :disabled="busy" @change="consent = false"> 同时参考本周指标与可比趋势、健康目标和复查进度</label>
+          <label class="weekly-consent"><input v-model="consent" type="checkbox" :disabled="busy">允许发送上述已选资料</label>
           <button class="secondary" :disabled="busy || !consent" @click="organize">{{ busy ? '正在处理…' : '小康分析本周表现' }}</button>
         </template>
         <p v-else class="muted">模型服务尚未配置，可查看上方执行回顾。</p>
@@ -224,7 +265,9 @@ onUnmounted(() => {
       <div v-if="canWrite" class="weekly-draft">
         <template v-if="draft">
           <h3>{{ draft.week }} 起的下周计划</h3>
-          <template v-if="draft.state === 'confirmed'"><p>已确认 {{ draft.confirmed_plan_ids.length }} 项计划，可在计划列表中打卡。</p></template>
+          <p v-if="draft.requires_read" class="muted">查阅此草稿需要当前成员的健康资料授权。</p>
+          <template v-else-if="draft.state === 'confirmed'"><p>已确认 {{ draft.confirmed_plan_ids.length }} 项计划，可在计划列表中打卡。</p></template>
+          <template v-else-if="draft.state === 'rejected'"><p>已拒绝草稿。</p><button class="secondary" :disabled="busy" @click="makeDraft">根据最新回顾重新生成</button></template>
           <form v-else @submit.prevent="confirmDraft">
             <p class="muted">可调整下周的频率、时间和目标。确认后生效。</p>
             <p v-if="draft.stale" class="muted">本周记录已更新，请结合最新回顾核对草稿。</p>
@@ -232,15 +275,18 @@ onUnmounted(() => {
               <legend>来源计划 #{{ item.source_plan_id }}</legend>
               <p v-if="item.suggestion" class="muted">小康建议 · {{ item.suggestion.text }}</p>
               <label>计划名称<input v-model="item.title" required maxlength="100"></label>
-              <div class="weekly-fields"><label>分类<select v-model="item.kind"><option v-for="kind in planKinds" :key="kind">{{ kind }}</option></select></label><label>开始日期<input v-model="item.start" type="date" required :min="draft.week" :max="item.end"></label><label>结束日期<input v-model="item.end" type="date" required :min="item.start"></label></div>
+              <div class="weekly-fields"><label>分类<select v-model="item.kind"><option v-for="kind in (item.adjust_existing ? ['运动', '饮食', '作息'] : planKinds.filter(kind => kind !== '用药'))" :key="kind">{{ kind }}</option></select></label><label>开始日期<input v-model="item.start" type="date" required :min="draft.week" :max="item.end"></label><label>结束日期<input v-model="item.end" type="date" required :min="item.start"></label></div>
               <PlanScheduleFields v-model:weekdays="item.weekdays" v-model:reminder="item.reminder_time" :disabled="busy" />
+              <small v-if="canRead && item.reminder_preference && item.kind === item.preference_kind && item.reminder_time === item.reminder_preference.time">提醒时间参考了已确认的健康记忆 #{{ item.reminder_preference.id }} · {{ item.reminder_preference.time }}</small>
               <p v-if="item.adjust_existing" class="muted">本项仅调整下周安排，此前的记录和之后的排期均保留。</p>
+              <label v-if="item.adjust_existing">调整原因<textarea v-model="item.adjustment_reason" class="weekly-adjustment-reason" maxlength="250" rows="2"></textarea></label>
               <label v-if="['number','count'].includes(item.input_mode || '')">目标下限（{{ item.target_unit || '次数' }}）<input v-model.number="item.target_amount" type="number" min="0.01" max="1000000" :step="item.input_mode === 'count' ? 1 : 'any'"></label>
               <label>执行说明<textarea v-model="item.note" maxlength="500" rows="2"></textarea></label>
               <button v-if="draft.items.length > 1" type="button" class="text-link" @click="draft.items.splice(index, 1)">移除此项</button>
             </fieldset>
+            <button type="button" class="text-link" :disabled="busy" @click="rejectDraft">拒绝草稿</button>
             <button type="button" class="text-link" :disabled="busy" @click="makeDraft">按最新回顾重新生成草稿</button>
-            <button class="primary" :disabled="busy || !draft.items.length">{{ busy ? '正在处理…' : '确认并启用下周计划' }}</button>
+            <button class="primary" :disabled="busy || draft.stale || !draft.items.length">{{ busy ? '正在处理…' : '确认并启用下周计划' }}</button>
           </form>
         </template>
         <button v-else class="secondary" :disabled="busy || !report.plans.length" @click="makeDraft">根据本周表现调整下周计划</button>

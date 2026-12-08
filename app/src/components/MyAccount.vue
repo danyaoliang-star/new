@@ -4,9 +4,11 @@ import { FolderHeart, Users, CalendarCheck, Settings, ChevronRight, FileText, Ac
 import type { MedicalReport } from './MedicalFolder.vue'
 import { reportTitle } from '../report-labels'
 import VisitExport from './VisitExport.vue'
-type Member = { id: number; name: string; relation: string; birthday: string; note: string; scopes: string[] }
-const props = defineProps<{ page: string; user: { name: string; username: string }; member: Member; members: Member[]; reports: MedicalReport[]; busy: boolean; request: (path: string, options?: RequestInit) => Promise<any> }>()
-const emit = defineEmits<{ navigate: [page: string]; edit: []; upload: []; logout: [] }>()
+import HealthFacts from './HealthFacts.vue'
+type Member = { id: number; name: string; relation: string; birthday: string; note: string; scopes: string[]; access_revision?: string | null }
+const props = defineProps<{ page: string; user: { name: string; username: string }; member: Member; members: Member[]; reports: MedicalReport[]; busy: boolean; initialFactId?: number; request: (path: string, options?: RequestInit) => Promise<any> }>()
+const emit = defineEmits<{ navigate: [page: string]; report: [id: number]; edit: []; upload: []; logout: []
+  openChat: [conversationId: number, messageId: number] }>()
 const status = ref('正在读取…')
 const canRead = computed(() => props.member.scopes.includes('read'))
 const sortedReports = computed(() => [...props.reports].sort((a, b) => (b.report_date || '').localeCompare(a.report_date || '') || b.id - a.id).slice(0, 3))
@@ -33,8 +35,21 @@ onMounted(async () => {
     <div class="archive-heading"><h2>健康资料</h2><button v-if="member.scopes.includes('manage')" class="text-link" @click="emit('edit')">编辑资料<Pencil :size="15" /></button></div>
     <div class="archive-basics"><article class="my-card"><UserRound :size="26" /><h3>基础信息</h3><dl><dt>姓名</dt><dd>{{ member.name }}</dd><dt>关系</dt><dd>{{ member.relation }}</dd><dt>出生日期</dt><dd>{{ member.birthday }}</dd></dl></article><article class="my-card"><Heart :size="26" /><h3>档案备注</h3><p>{{ member.note || '暂无备注，可在编辑资料中补充。' }}</p></article></div>
     <nav class="archive-tabs" aria-label="档案分类"><button class="selected" @click="emit('navigate', '病历夹')">病历夹</button><button @click="emit('navigate', '健康记忆')">健康记忆</button><button @click="emit('navigate', '健康记录')">健康记录</button><button @click="emit('navigate', '慢病跟踪')">趋势</button></nav>
+    <HealthFacts v-if="canRead" :key="`${member.id}:${member.access_revision || ''}:${member.scopes.slice().sort().join(',')}`"
+      :member-id="member.id" :initial-fact-id="initialFactId" :can-write="member.scopes.includes('write')" :reports="reports" :request="request"
+      @open-chat="(conversation, message) => emit('openChat', conversation, message)" />
     <div class="archive-heading"><h2>病历夹</h2><button v-if="canRead" class="text-link" @click="emit('navigate', '病历夹')">全部 {{ reports.length }} 份<ChevronRight :size="16" /></button></div>
-    <template v-if="canRead"><button v-for="report in sortedReports" :key="report.id" class="my-card archive-report" @click="emit('navigate', '病历夹')"><header><b>报告单</b><small>{{ report.report_date ? '报告日期 ' + report.report_date : '日期待确认' }}</small></header><div><img v-if="report.mime.startsWith('image/')" :src="`/api/v1/members/${member.id}/reports/${report.id}/thumbnail`" :alt="report.name" loading="lazy"><FileText v-else :size="30" /><span><b :title="reportTitle(report)">{{ reportTitle(report) }}</b><small class="archive-file-name" :title="report.name">{{ report.name }}</small><small>{{ ['queued', 'processing', 'analyzing'].includes(report.ocr_status) ? '正在识别与解读' : report.ocr_status === 'failed' ? '识别未完成' : '已归档' }}</small></span><ChevronRight :size="19" /></div></button><section v-if="!reports.length" class="my-card archive-empty"><h3>暂无就医资料</h3><p>报告原图将上传至云端识别，结果会按报告日期归档。</p><button v-if="member.scopes.includes('write')" class="secondary" @click="emit('upload')"><Plus :size="18" />上传报告</button></section></template>
+    <template v-if="canRead">
+      <button v-for="report in sortedReports" :key="report.id" class="my-card archive-report" @click="emit('report', report.id)">
+        <header><b>报告单</b><small>{{ report.report_date ? '报告日期 ' + report.report_date : '日期待确认' }}</small></header>
+        <div><img v-if="report.mime.startsWith('image/')" :src="`/api/v1/members/${member.id}/reports/${report.id}/${report.ocr_status === 'done' ? 'thumbnail' : 'file'}`" :alt="report.name" loading="lazy"><FileText v-else :size="30" />
+          <span><b :title="reportTitle(report)">{{ reportTitle(report) }}</b><small class="archive-file-name" :title="report.name">{{ report.name }}</small>
+            <small v-if="report.status === '已确认入档'">已确认入档</small><small v-else-if="['queued', 'processing', 'analyzing'].includes(report.ocr_status)">正在识别与解读</small><small v-else>{{ report.ocr_status === 'done' ? '已识别，待核对' : '已归档，待核对' }}</small>
+          </span><ChevronRight :size="19" />
+        </div>
+      </button>
+      <section v-if="!reports.length" class="my-card archive-empty"><h3>暂无就医资料</h3><p>先保存原件，可在病历夹选择识别或对照原件录入。</p><button v-if="member.scopes.includes('write')" class="secondary" @click="emit('upload')"><Plus :size="18" />上传报告</button></section>
+    </template>
     <p v-else class="my-card">当前账号尚未获得这位成员的健康资料查看权限。</p>
     <VisitExport v-if="member.scopes.includes('export')" :key="member.id" :member-id="member.id" :name="member.name" />
     <button class="my-card archive-action" @click="emit('navigate', '生活计划')"><CalendarCheck :size="24" /><span><b>健康行动</b><small>查看日常计划与打卡</small></span><ChevronRight :size="20" /></button>

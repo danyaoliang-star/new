@@ -1,5 +1,8 @@
 import re
-from backend.indicator_catalog import CATALOG, MEASUREMENT_UNIT, REFERENCE_BOUND, REFERENCE_RANGE, parse_report_reference, report_reference_direction
+from backend.indicator_catalog import (
+    CATALOG, MEASUREMENT_UNIT, REFERENCE_BOUND, REFERENCE_RANGE, canonical_unit,
+    parse_report_reference, report_reference_direction,
+)
 
 
 def report_interpretation_prompt():
@@ -35,6 +38,8 @@ ALIASES = {
     "总胆固醇": r"总胆固醇|(?<![\w-])(?:TC|THCO|CHOL)(?![\w-])",
     "甘油三酯": r"甘油三酯|(?<![\w-])TG(?![\w-])",
     "高密度脂蛋白胆固醇": r"(?<!非)高密度脂蛋白(?:胆固.)?|(?<![\w-])HDL(?:[-－‑– ]?C)?(?![\w-])",
+    "小而密低密度脂蛋白胆固醇": (r"(?:小而密|小密|小而致密)\s*(?:低密度脂蛋白(?:\s*胆固醇)?|LDL(?:[-－‑– ]?C)?)"
+                              r"|(?<![\w-])sd\s*[-－‑–]?\s*LDL(?:[-－‑– ]?C)?(?![\w-])"),
     "低密度脂蛋白胆固醇": r"(?<!极)低密度脂蛋白(?:胆固.)?|(?<![\w-])LDL(?:[-－‑– ]?C)?(?![\w-])",
     "脂蛋白(a)": (r"(?<!载)脂蛋白\s*(?:[（(]\s*(?:lp\s*[（(]?\s*)?a\s*[)）](?:[)）])?|a(?![A-Za-z0-9]))"
                  r"|(?<![A-Za-z0-9])(?:Lp\s*[（(]\s*a\s*[)）]|LPA)(?![A-Za-z0-9])"),
@@ -58,6 +63,25 @@ _PASTED_REPORT_HEADER = re.compile(r'报告|检验单|检查单|化验单|体检
 _PASTED_REPORT_COLUMNS = re.compile(r'参考(?:区间|范围|值)?|结果|项目|单位')
 _ANALYTE_START = re.compile('|'.join(f'(?:{alias})' for alias in ALIASES.values()), re.I)
 _UNITLESS_ANALYTES = {entry['name'] for entry in CATALOG.values() if not entry['unit']}
+_REFERENCE_LABEL = re.compile(r'^(?:报告)?参考(?:值|区间|范围)?\s*[:：]?\s*')
+_RISK_TARGETS = re.compile(
+    r'(?:[\s|，,；;]*(?:超高危|极高危|高危|低中危|中低危|中危|低危)\s*目标(?:值)?'
+    r'\s*[:：]?\s*[<>≤≥＜＞=]*\s*\d+(?:\.\d+)?)+'
+)
+
+
+def _table_reference(text):
+    """Read a lab interval and an explicitly printed unit from the same OCR row."""
+    value = _REFERENCE_LABEL.sub('', text).strip()
+    match = REFERENCE_RANGE.match(value) or REFERENCE_BOUND.match(value)
+    if not match:
+        return text, ''
+    suffix = value[match.end():].strip()
+    units = {canonical_unit(unit[0]) for unit in UNIT.finditer(suffix)}
+    suffix = UNIT.sub('', suffix).strip()
+    if len(units) > 1 or (suffix and not _RISK_TARGETS.fullmatch(suffix)):
+        return text, ''
+    return match[0], next(iter(units), '')
 
 
 def extract_indicators(text):
@@ -81,8 +105,15 @@ def extract_indicators(text):
                 # A reference interval without a separate result is not a measurement.
                 continue
             unit = UNIT.search(cells[2] if structured else tail[number.end():])
+            unit_text = re.sub(r'mo1', 'mol', unit[0], flags=re.I) if unit else ''
             reference = None if structured else (REFERENCE_RANGE.search(tail[number.end():]) or REFERENCE_BOUND.search(tail[number.end():]))
             raw_reference = cells[3].strip(' ↑↓') if structured else reference[0] if reference else ''
+            if structured:
+                interval, reference_unit = _table_reference(raw_reference)
+                if not reference_unit or canonical_unit(unit_text) == reference_unit or not cells[2]:
+                    raw_reference = interval
+                if reference_unit and not cells[2]:
+                    unit_text = reference_unit
             value_text = number[1].strip()
             remainder = tail[number.end():]
             if re.match(r'[.?？Oo]', remainder):
@@ -98,7 +129,7 @@ def extract_indicators(text):
                 flag = {'high': '高于报告范围', 'low': '低于报告范围', 'within': '报告范围内'}.get(direction, flag)
             result.append({
                 "name": name, "value": value_text,
-                "unit": re.sub(r"mo1", "mol", unit[0], flags=re.I) if unit else "",
+                "unit": unit_text,
                 "reference": raw_reference, "flag": flag, "source": line,
                 "method": (method[1].strip() if (method := re.search(r'(?:检测方法|检验方法)\s*[:：]?\s*([^|；;]+)', tail)) else None),
             })
@@ -132,5 +163,5 @@ def report_summary(name, text, *, cloud=False):
     for item in items:
         reference = f"，报告参考范围 {item['reference']}" if item["reference"] else ""
         lines.append(f"· {item['name']}：{item['value']} {item['unit']}{reference}（{item['flag']}）")
-    source = 'DeepSeek 云端识别' if cloud else '本地识别'
+    source = (f'{cloud if isinstance(cloud, str) else "DeepSeek"} 云端识别' if cloud else '本地识别')
     return "\n\n".join(lines) + f"\n\n以上为{source}与报告参考区间对照，完整 AI 医学解读尚未生成。"

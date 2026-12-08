@@ -1,5 +1,4 @@
 """Verify goal revisions, date reminders and member-scoped care permissions."""
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -7,11 +6,11 @@ import unittest
 from unittest.mock import patch
 from datetime import date
 
-temporary = tempfile.TemporaryDirectory()
-os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(temporary.name) / 'care.db')
-os.environ['DATA_DIR'] = str(Path(temporary.name) / 'files')
-os.environ['OCR_WORKER'] = '0'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.database_config import configure_test_database
+
+temporary = tempfile.TemporaryDirectory()
+configure_test_database(temporary.name, 'care.db')
 from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from backend.main import app, engine

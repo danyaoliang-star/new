@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import type { MedicalReport } from './MedicalFolder.vue'
 import { reportTitle } from '../report-labels'
 
@@ -11,21 +11,18 @@ type Candidate = {
   reason: string
   similarity?: number | null
   rerank_score?: number
+  cross_encoder_score?: number
   matches?: string[]
   evidence_types?: string[]
 }
 type Source = { id: string; document: string; chapter_path: string; source_url: string; local_pdf_url?: string; page?: string }
 type DebugResult = {
   audit: { threshold?: number; retrieval_mode?: string; error?: string; candidate_count?: number; uncovered?: string[];
+    ranking_used?: string; ranking_fallback?: string;
     query_lanes?: { scope: string; query: string }[]; recall?: Candidate[]; filtered_examples?: Candidate[]; joint_candidate?: string }
   sources: Source[]
-  question: string
-  context: Record<string, unknown>
-  model_request?: Record<string, unknown>
-  model_status: 'preview' | 'attempted' | 'sent'
-  answer?: string
-  model_error?: string
-  citations: string[]
+  scope: { reports: number; subject_verified: boolean; history_rows: number; personal_sources: number }
+  request_summary: { max_tokens?: number; message_count: number }
 }
 
 const props = defineProps<{ memberId: number; reports: MedicalReport[]; request: (path: string, options?: RequestInit) => Promise<any> }>()
@@ -33,8 +30,6 @@ const question = ref('')
 const reportIds = ref<number[]>([])
 const includeHistory = ref(false)
 const includeHealthContext = ref(false)
-const sendToModel = ref(false)
-const destination = ref('')
 const busy = ref(false)
 const error = ref('')
 const result = ref<DebugResult>()
@@ -58,10 +53,6 @@ const types: Record<string, string> = {
   treatment_start: '开始治疗的条件',
 }
 let requestController: AbortController | undefined
-onMounted(async () => {
-  try { destination.value = (await props.request('/assistant/status')).memory_destination || '' }
-  catch { /* Local retrieval remains available. */ }
-})
 onUnmounted(() => requestController?.abort())
 async function runDebug() {
   if (busy.value || !question.value.trim()) return
@@ -76,7 +67,6 @@ async function runDebug() {
         question: question.value.trim(), report_ids: reportIds.value,
         include_history: includeHistory.value,
         include_health_context: includeHealthContext.value,
-        model_destination: sendToModel.value ? destination.value : undefined,
       }),
     })
   } catch (e) {
@@ -98,18 +88,17 @@ async function runDebug() {
       </fieldset>
       <label><input v-model="includeHistory" type="checkbox" :disabled="busy"> 包含该成员的相关历史指标</label>
       <label><input v-model="includeHealthContext" type="checkbox" :disabled="busy"> 包含相关目标、计划和已授权的健康记忆</label>
-      <label><input v-model="sendToModel" type="checkbox" :disabled="busy || !destination"> 同时将下方结构化上下文发给模型，验证实际引用</label>
-      <button type="submit" class="primary" :disabled="busy || !question.trim()">{{ busy ? '运行中…' : sendToModel ? '检索并调用模型' : '运行本地检索' }}</button>
+      <button type="submit" class="primary" :disabled="busy || !question.trim()">{{ busy ? '运行中…' : '运行本地检索' }}</button>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </form>
 
     <template v-if="result">
       <section class="my-card rag-panel">
-        <h2>检索词</h2>
+        <h2>检索概况</h2>
         <p v-if="result.audit.error" class="error">检索异常 · {{ result.audit.error }}</p>
         <p v-else class="muted">{{ result.audit.retrieval_mode === 'hybrid' ? '全文 + 向量' : '全文检索' }} · 输出门槛 {{ result.audit.threshold ?? '—' }} · {{ result.audit.candidate_count ?? 0 }} 个候选</p>
-        <ul v-if="result.audit.query_lanes?.length" class="rag-query-list"><li v-for="lane in result.audit.query_lanes" :key="lane.scope + lane.query"><strong>{{ lane.scope === 'joint' ? '综合检索' : lane.scope }}</strong><span>{{ lane.query }}</span></li></ul>
-        <p v-else class="muted">本次未生成检索词。</p>
+        <p v-if="result.audit.ranking_used" class="muted">排序：{{ result.audit.ranking_used === 'rule' ? '医学证据规则' : result.audit.ranking_used }}<span v-if="result.audit.ranking_fallback"> · 学习精排模型不可用</span></p>
+
       </section>
       <section class="my-card rag-panel">
         <h2>召回与过滤</h2>
@@ -119,18 +108,17 @@ async function runDebug() {
           <summary><b>{{ candidate.id }} · {{ candidate.chapter }}</b><small>{{ reasons[candidate.reason] || candidate.reason }}</small></summary>
           <p>{{ candidate.document }}</p>
           <p class="muted">相似度 {{ candidate.similarity?.toFixed(3) ?? '—' }} · 重排 {{ candidate.rerank_score?.toFixed(3) ?? '—' }}<span v-if="candidate.matches?.length"> · {{ candidate.matches.join('、') }}</span></p>
+          <p v-if="candidate.cross_encoder_score !== undefined" class="muted">学习精排分数 {{ candidate.cross_encoder_score.toFixed(3) }}</p>
           <p v-if="candidate.evidence_types?.length" class="muted">{{ candidate.evidence_types.map(type => types[type] || type).join('、') }}</p>
           <p>{{ candidate.excerpt }}</p>
         </details>
       </section>
       <section class="my-card rag-panel">
-        <h2>进入模型的证据</h2>
+        <h2>所选公开证据</h2>
         <p v-if="!result.sources.length" class="muted">本次上下文没有文献片段。</p>
         <ul v-else class="rag-source-list"><li v-for="source in result.sources" :key="source.id"><a :href="source.local_pdf_url || source.source_url" target="_blank" rel="noopener noreferrer">{{ source.id }} · {{ source.document }}</a><small>{{ source.chapter_path }}{{ source.page ? ' · 页 ' + source.page : '' }}</small></li></ul>
-        <details class="rag-candidate"><summary>{{ result.model_status === 'preview' ? '模型上下文预览' : '本次模型请求上下文' }}</summary><pre>{{ JSON.stringify({ question: result.question, evidence: result.context }, null, 2) }}</pre></details>
-        <details v-if="result.model_request" class="rag-candidate"><summary>完整模型请求与参数</summary><pre>{{ JSON.stringify(result.model_request, null, 2) }}</pre></details>
-        <p v-if="result.model_error" class="error">{{ result.model_error }}</p>
-        <details v-if="result.answer" class="rag-candidate"><summary>实际回答 · 引用 {{ result.citations.join('、') || '无' }}</summary><p class="rag-answer">{{ result.answer }}</p></details>
+        <p v-if="result.scope" class="muted">关联报告 {{ result.scope.reports }} 份 · 历史读数 {{ result.scope.history_rows }} 项 · 档案来源 {{ result.scope.personal_sources }} 项</p>
+        <p v-if="result.request_summary?.max_tokens" class="muted">生成配置上限 {{ result.request_summary.max_tokens }} token</p>
       </section>
     </template>
   </section>

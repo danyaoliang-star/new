@@ -238,7 +238,7 @@ def source(chunk, document):
         parts = urlsplit(source_url)
         source_url = urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, quote(chunk.anchor, safe='-._~')))
     return {
-        'id': f'KB-{chunk.id:03}', 'chunk_id': chunk.id, 'title': chunk.title,
+        'id': f'KB-{chunk.id:03}', 'chunk_id': chunk.id, 'document_id': document.id, 'title': chunk.title,
         'summary': chunk.summary, 'excerpt': original[:2400],
         'excerpt_kind': 'original' if chunk.original_text else 'summary',
         'document': document.title, 'publisher': document.publisher,
@@ -246,6 +246,7 @@ def source(chunk, document):
         'published_year': (document.published_on.year if document.published_on else
                            int(year[0]) if (year := re.search(r'\b(?:19|20)\d{2}\b', document.version)) else None),
         'source_review': document.review_state,
+        'evidence_class': ('education' if document.source_key == 'openbook-anatomy-physiology' else 'reference'),
         'url': document.url, 'rights': document.rights, 'section': chunk.section, 'chapter_path': chunk.chapter_path or chunk.section,
         'source_url': source_url,
         'page': printed_page or (str(physical_page) if physical_page else None),

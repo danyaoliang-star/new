@@ -3,10 +3,10 @@ import { computed } from 'vue'
 import { Activity, ArrowUpRight, CalendarCheck, Check, ChevronRight, ClipboardPlus, FileText, HeartPulse, History, Users } from 'lucide-vue-next'
 import HealthMetricCard from './HealthMetricCard.vue'
 import HealthRing from './HealthRing.vue'
-import { doneOn, hasPlannedRecord, recordKinds, type Care, type Catalog, type Observation, type Plan } from '../health-overview'
+import { doneOn, hasPlannedRecord, recordKinds, type Care, type Catalog, type Observation, type Plan, type Trends } from '../health-overview'
 
 const props = defineProps<{
-  day: string; dateLabel: string; memberName: string; catalog: Catalog; records: Observation[]
+  day: string; dateLabel: string; memberName: string; catalog: Catalog; records: Observation[]; trends: Trends
   plans: Plan[]; care: Care | null; carePending: boolean; canRead: boolean; canSupervise: boolean; canWrite: boolean; busy: boolean
   pinned: string[]; insight: string; insightSource: string; hasInsight: boolean; hasReport: boolean
 }>()
@@ -19,7 +19,7 @@ function status(plan: Plan) {
   return log ? '已记录' : '待记录'
 }
 const requirements = computed(() => [...new Set(props.plans.map(plan => plan.kind).filter(kind => Object.hasOwn(recordKinds, kind)))])
-const recorded = computed(() => requirements.value.filter(kind => hasPlannedRecord(kind, props.records, props.day)).length)
+const recorded = computed(() => requirements.value.filter(kind => hasPlannedRecord(kind, props.records, props.day, props.trends)).length)
 const followups = computed(() => props.care?.followups.filter(row => row.due_date === props.day && row.state !== 'cancelled') || [])
 const medicine = computed(() => props.plans.filter(plan => plan.kind === '用药'))
 const careDone = computed(() => followups.value.filter(row => row.state === 'done').length + medicine.value.filter(plan => doneOn(plan, props.day)).length)
@@ -27,7 +27,7 @@ const priority = (plan: Plan) => plan.kind === '用药' ? 0 : Object.hasOwn(reco
 const preview = computed(() => props.plans.slice().sort((a, b) =>
   Number(!!logFor(a)) - Number(!!logFor(b)) || priority(a) - priority(b)
 ).slice(0, 3))
-const reminder = computed(() => props.care?.followups.find(row => row.state === 'pending'))
+const reminder = computed(() => props.care?.followups.find(row => ['pending', 'postponed'].includes(row.state)))
 const shortcuts = computed(() => [
   { title: '体检报告', subtitle: '上传、解读与归档', icon: FileText, page: '病历夹', tone: 'purple', visible: props.canRead },
   { title: '慢病管理', subtitle: '追踪指标与医生目标', icon: Activity, page: '慢病跟踪', tone: 'mint', visible: props.canRead },
@@ -57,7 +57,7 @@ const shortcuts = computed(() => [
     </section>
     <section v-if="canRead">
       <div class="health-group-heading"><h2>健康指标</h2><button class="health-link" @click="emit('navigate', '全部指标')">查看全部指标 <ChevronRight :size="15" /></button></div>
-      <div class="health-card-grid"><HealthMetricCard v-for="code in pinned" :key="code" :code="code" :catalog="catalog" :records="records" @open="emit('metric', $event)" /></div>
+      <div class="health-card-grid"><HealthMetricCard v-for="code in pinned" :key="code" :code="code" :catalog="catalog" :records="records" :trends="trends" @open="emit('metric', $event)" /></div>
     </section>
     <section class="health-panel">
       <div class="health-card-heading"><div><h2>今日健康计划</h2><p>{{ canSupervise ? '已记录 ' + tasksRecorded + '/' + plans.length + ' 项' : '当前账号未获计划查看权限' }}</p></div><button class="health-link" @click="emit('navigate', '生活计划')">查看全部计划 <ChevronRight :size="15" /></button></div>

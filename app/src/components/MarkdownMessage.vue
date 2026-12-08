@@ -3,7 +3,7 @@ import { computed, h } from 'vue'
 import { markdownBlocks } from '../markdown'
 const props = defineProps<{ content: string; citations?: Record<string, { label: string; title: string; target: string }> }>()
 const emit = defineEmits<{ citation: [id: string] }>()
-const nodes = computed(() => markdownBlocks(props.content.replace(/\[(?:KB|REPORT)(?:-\d*)?$/, ''), id => {
+const nodes = computed(() => markdownBlocks(props.content.replace(/\[(?:KB|REPORT|FACT)(?:-\d*)?$/, ''), id => {
   const source = props.citations?.[id]
   if (!source) return ''
   return h('a', {

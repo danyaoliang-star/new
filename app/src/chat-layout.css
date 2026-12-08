@@ -110,3 +110,4 @@
 .history-list h2 { margin:12px 6px 6px; line-height:1.5 }
 .history-select span { min-width:0; flex:1 }
 .chat-history-panel > footer { gap:8px; flex-wrap:wrap; padding-top:12px; margin-top:12px; overflow-wrap:anywhere }
+.chat-fact-actions { display:flex; flex-wrap:wrap; gap:4px 12px; }

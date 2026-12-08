@@ -23,7 +23,7 @@ try {
     $listener = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
     if ($listener) {
         $health = try { Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 2 } catch { $null }
-        if ($health.service -eq 'jiahe') {
+        if ($health.service -eq 'jiahe' -and $health.ready -and $health.database -eq 'mysql' -and $health.runtime_mode -eq 'production') {
             Write-Host "Family Health is already running at http://127.0.0.1:$Port"
             return
         }
@@ -41,11 +41,17 @@ try {
         foreach ($line in Get-Content -LiteralPath '.env' -Encoding UTF8) {
             if ($line -match '^\s*(OPENAI_API_KEY|OPENAI_MODEL|OPENAI_API_BASE|ASSISTANT_API_KEY|ASSISTANT_MODEL|ASSISTANT_API_BASE)\s*=(.*)$') {
                 [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim().Trim('"').Trim("'"), 'Process')
-            } elseif ($line -match '^\s*(DATABASE_URL|JIAHE_MYSQL_SERVER|JIAHE_MYSQL_CONFIG|KNOWLEDGE_TOP_K|KNOWLEDGE_LOG|KNOWLEDGE_DEBUG|KNOWLEDGE_EMBEDDING_MODEL|KNOWLEDGE_MODEL_CACHE|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_VECTOR_MIN_SCORE)\s*=(.*)$' -and
+            } elseif ($line -match '^\s*(DATABASE_URL|JIAHE_MYSQL_SERVER|JIAHE_MYSQL_CONFIG|KNOWLEDGE_TOP_K|KNOWLEDGE_LOG|KNOWLEDGE_DEBUG|KNOWLEDGE_EMBEDDING_MODEL|KNOWLEDGE_MODEL_CACHE|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_VECTOR_MIN_SCORE|KNOWLEDGE_REPORT_RANKING|KNOWLEDGE_RERANK_CACHE|HEALTH_INBOX_WORKER|HEALTH_INBOX_ENABLED|AGENT_COMPARE_ENABLED|AGENT_FOLLOWUP_ENABLED|REPORT_STRUCTURED_ANALYSIS|REPORT_INVESTIGATION_ENABLED|REPORT_JOINT_RETRIEVAL)\s*=(.*)$' -and
                 -not [Environment]::GetEnvironmentVariable($Matches[1], 'Process')) {
                 [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim().Trim('"').Trim("'"), 'Process')
             }
         }
+    }
+    if ($env:DATABASE_URL -notmatch '^\s*mysql(?:[+][a-zA-Z0-9_]+)?://') {
+        throw 'Set DATABASE_URL to the application MySQL database in your environment or .env. No local database will be selected.'
+    }
+    if (($env:JIAHE_DATABASE_MODE -and $env:JIAHE_DATABASE_MODE -ne 'production') -or $env:JIAHE_TEST_ROOT) {
+        throw 'Start the service from a normal runtime environment. This launcher does not use test databases.'
     }
     if ($env:JIAHE_MYSQL_SERVER -and $env:JIAHE_MYSQL_CONFIG -and
         $env:DATABASE_URL -match '^mysql\+pymysql://[^/]+@127\.0\.0\.1:(\d+)/') {
@@ -66,9 +72,9 @@ try {
     $nativePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
     if (-not (Test-Path -LiteralPath $nativePython)) { $nativePython = (Get-Command python -ErrorAction Stop).Source }
     $env:PYTHONPATH = Join-Path $PSScriptRoot '.runtime'
-    & $nativePython -c "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ['fastapi', 'sqlalchemy', 'PIL', 'pypdfium2', 'httpx', 'multipart', 'reportlab', 'pymysql', 'cryptography', 'fastembed']) else 1)"
+    & $nativePython -c "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ['fastapi', 'sqlalchemy', 'PIL', 'pypdfium2', 'httpx', 'multipart', 'reportlab', 'pymysql', 'cryptography', 'fastembed', 'langgraph', 'langgraph.checkpoint.sqlite']) else 1)"
     if ($LASTEXITCODE -ne 0) {
-        & $nativePython -m pip install --target .runtime -r backend/requirements.txt
+        & $nativePython -m pip install --upgrade --target .runtime -r backend/requirements.txt
         if ($LASTEXITCODE -ne 0) { throw 'Backend dependency installation failed.' }
     }
     $nativeBindAddress = if ($LocalNetwork) { '0.0.0.0' } else { '127.0.0.1' }

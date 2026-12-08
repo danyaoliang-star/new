@@ -5,9 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unittest.mock import patch
 
-import verify as fixture
+from backend import verify as fixture
 from backend.verification_login import sign_in
-from backend.main import app, engine, Session, Observation, Plan, HealthMemory, ReportTrash
+from backend.main import app, engine, Session, Observation, Plan, HealthMemory, ReportArchive, ReportTrash
 from backend.lifestyle import lifestyle_actions
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -24,6 +24,13 @@ class LifestyleTests(unittest.TestCase):
         self.observation = self.client.post(self.base + '/observations', json={'code': 'ldl', 'value': 4.5,
             'ref_high': 3.4, 'measured_at': '2026-01-01T08:00', 'condition': '空腹', 'report_id': self.report}).json()['id']
         self.body = {'report_ids': [self.report], 'readiness': 'comfortable'}
+        with Session(engine) as db:
+            archive = db.get(ReportArchive, self.report)
+            archive.ocr_status = 'done'
+            archive.report_date = '2026-01-01'
+            db.commit()
+        self.client.put(self.base + f'/reports/{self.report}/subject',
+                        json={'revision': 1, 'state': 'confirmed'}).raise_for_status()
 
     def tearDown(self):
         self.context.__exit__(None, None, None)

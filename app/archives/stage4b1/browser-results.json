@@ -1,0 +1,31 @@
+{
+  "result": "PASS",
+  "modelMode": "controlled",
+  "start": {
+    "model": 0,
+    "extraction": 0,
+    "ocr_pages": 0,
+    "records": 2,
+    "knowledge": 0,
+    "drafts": 0
+  },
+  "end": {
+    "model": 0,
+    "extraction": 1,
+    "ocr_pages": 1,
+    "records": 12,
+    "knowledge": 0,
+    "drafts": 1
+  },
+  "realExternalCalls": 0,
+  "viewports": {
+    "desktop": {
+      "width": 1240,
+      "height": 930
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844
+    }
+  }
+}

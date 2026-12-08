@@ -1,21 +1,24 @@
-"""Transcribe report pages into structured OCR candidates with DeepSeek vision."""
+"""Transcribe report pages into structured OCR candidates."""
 
 import base64
 import io
+import math
 import re
 from contextlib import closing
+from decimal import Decimal
 from typing import Literal
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from backend.report_ocr import extract_dates, prepare_image
+from backend.report_ocr import extract_dates, prepare_image, report_date_lines
 from backend.report_analysis import VISION_OCR_HEADER
 
 
 VISION_DESTINATION = 'https://api.deepseek.com'
 VISION_MODEL = 'deepseek-flash'
+GEMINI_VISION_DESTINATION = 'https://generativelanguage.googleapis.com/v1beta/openai'
 
 
 class VisionOCRError(ValueError):
@@ -23,19 +26,49 @@ class VisionOCRError(ValueError):
 
 
 class ReportRow(BaseModel):
-    model_config = ConfigDict(strict=True, extra='forbid')
+    model_config = ConfigDict(strict=True)
     name: str = Field(max_length=100)
     value: str = Field(max_length=40)
     unit: str = Field(default='', max_length=35)
     reference: str = Field(default='', max_length=80)
 
+    @field_validator('value', 'unit', 'reference', mode='before')
+    @classmethod
+    def normalize_cells(cls, value, info):
+        if value is None:
+            return ''
+        if info.field_name == 'value' and (type(value) is int or type(value) is float and math.isfinite(value)):
+            # JSON numbers are already transcribed. Preserve their value in plain decimal notation.
+            return format(Decimal(str(value)), 'f')
+        return value
+
 
 class ReportPage(BaseModel):
-    model_config = ConfigDict(strict=True, extra='forbid')
+    model_config = ConfigDict(strict=True)
     dates: list[str] = Field(default_factory=list, max_length=12)
     age_years: int | None = Field(default=None, ge=0, le=120)
     sex: Literal['男', '女'] | None = None
     rows: list[ReportRow] = Field(max_length=180)
+
+    @field_validator('dates', mode='before')
+    @classmethod
+    def normalize_dates(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        return value
+
+    @field_validator('age_years', 'sex', mode='before')
+    @classmethod
+    def normalize_demographics(cls, value, info):
+        if info.field_name == 'sex':
+            value = value.strip() if isinstance(value, str) else None
+            return value if value in ('男', '女') else None
+        if isinstance(value, str):
+            age = re.fullmatch(r'\s*(\d{1,3})\s*(?:岁)?\s*', value)
+            value = int(age[1]) if age else None
+        return value if type(value) is int and 0 <= value <= 120 else None
 
 
 _INSTRUCTIONS = (
@@ -54,32 +87,41 @@ def _cell(value):
     return ' '.join(value.replace('|', ' ').split())
 
 
-def _read_page(client, key, image):
+def _read_page(client, key, image, *, gemini_model=None):
     buffer = io.BytesIO()
     image.save(buffer, format='JPEG', quality=94, subsampling=0)
     encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
+    destination = GEMINI_VISION_DESTINATION if gemini_model else VISION_DESTINATION
+    service = 'Gemini' if gemini_model else 'DeepSeek'
+    image_url = {'url': 'data:image/jpeg;base64,' + encoded}
+    if not gemini_model:
+        image_url['detail'] = 'high'
     try:
-        response = client.post(VISION_DESTINATION + '/chat/completions',
+        response = client.post(destination + '/chat/completions',
                                headers={'Authorization': 'Bearer ' + key}, json={
-            'model': VISION_MODEL, 'max_tokens': 7500, 'thinking': {'type': 'disabled'},
+            'model': gemini_model or VISION_MODEL, 'max_tokens': 7500,
+            **({} if gemini_model else {'thinking': {'type': 'disabled'}}),
             'response_format': {'type': 'json_object'},
             'messages': [{'role': 'user', 'content': [
                 {'type': 'text', 'text': _INSTRUCTIONS},
-                {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + encoded, 'detail': 'high'}},
+                {'type': 'image_url', 'image_url': image_url},
             ]}],
         })
         response.raise_for_status()
         choice = response.json()['choices'][0]
         if choice.get('finish_reason') not in (None, 'stop'):
             raise VisionOCRError('云端没有返回完整的识别结果。')
-        return ReportPage.model_validate_json(choice['message']['content'])
+        content = choice['message']['content']
+        if isinstance(content, str) and (fenced := re.fullmatch(r'\s*```(?:json)?\s*([\s\S]+?)\s*```\s*', content, re.I)):
+            content = fenced[1]
+        return ReportPage.model_validate_json(content)
     except httpx.HTTPStatusError as exc:
-        messages = {401: 'DeepSeek 密钥无效。', 402: 'DeepSeek 账户余额不足。', 429: '云端请求过多，请稍后重试。'}
-        raise VisionOCRError(messages.get(exc.response.status_code, 'DeepSeek 暂时无法处理这页报告。')) from None
+        messages = {401: f'{service} 密钥无效。', 402: f'{service} 账户余额不足。', 429: '云端请求过多，请稍后重试。'}
+        raise VisionOCRError(messages.get(exc.response.status_code, f'{service} 暂时无法处理这页报告。')) from None
     except httpx.TimeoutException:
         raise VisionOCRError('云端识别超时。') from None
     except httpx.HTTPError:
-        raise VisionOCRError('暂时无法连接 DeepSeek。') from None
+        raise VisionOCRError(f'暂时无法连接 {service}。') from None
     except VisionOCRError:
         raise
     except (ValidationError, ValueError, TypeError, IndexError, KeyError):
@@ -109,8 +151,9 @@ def _page_images(path, mime):
                 page.close()
 
 
-def recognize_report_with_vision(path, mime, key, authorize):
+def recognize_report_with_vision(path, mime, key, authorize, *, gemini_model=None):
     pages = []
+    date_pages = []
     count = 0
     with httpx.Client(timeout=httpx.Timeout(75, connect=12), follow_redirects=False) as client, closing(_page_images(path, mime)) as images:
         for number, image in enumerate(images, 1):
@@ -122,8 +165,9 @@ def recognize_report_with_vision(path, mime, key, authorize):
                             preview.thumbnail((440, 600))
                             preview.save(thumbnail, 'JPEG', quality=82)
                 authorize()
-                page = _read_page(client, key, image)
-            lines = [_cell(item)[:100] for item in page.dates if re.search(r'报告|审核|检验|检查|就诊|采样|打印|采集', item)]
+                page = _read_page(client, key, image, gemini_model=gemini_model) if gemini_model else _read_page(client, key, image)
+            lines = list(report_date_lines(page.dates))
+            date_pages.append((number, '\n'.join(lines)))
             if page.age_years is not None:
                 lines.append(f'年龄：{page.age_years} 岁')
             if page.sex:
@@ -136,6 +180,6 @@ def recognize_report_with_vision(path, mime, key, authorize):
             pages.append((number, '\n'.join(lines)))
     if not count:
         raise VisionOCRError('云端未识别出可以核对的表格数值。')
-    selected, candidates = extract_dates(pages)
+    selected, candidates = extract_dates(date_pages, labeled_only=True)
     return {'report_date': selected, 'date_candidates': candidates,
             'ocr_text': (VISION_OCR_HEADER + '\n' + '\n\n'.join(f'第 {number} 页\n{text}' for number, text in pages))[:100000]}

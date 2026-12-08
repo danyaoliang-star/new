@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unittest.mock import patch
 
-import verify as fixture
+from backend import verify as fixture
 from backend.verification_login import sign_in
 from backend.main import Checkin, Plan, Session, app, engine, archive_answer
 from fastapi.testclient import TestClient

@@ -1,0 +1,62 @@
+{
+  "case": "tilted_low_resolution",
+  "expected_date": "2025-11-24",
+  "calls": [
+    {
+      "status": 200,
+      "elapsed_ms": 9090,
+      "raw_json": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "{\n  \"dates\": [\n    \"报告日期：2025-11-24\"\n  ],\n  \"age_years\": null,\n  \"sex\": null,\n  \"rows\": [\n    {\n      \"name\": \"LDL-C\",\n      \"value\": \"3.25\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"0.00-3.40\"\n    },\n    {\n      \"name\": \"HDL-C\",\n      \"value\": \"1.32\",\n      \"unit\": \"mmol/L\",\n      \"reference\": \"1.00-2.00\"\n    }\n  ]\n}",
+              "extra_content": {
+                "google": {
+                  "thought_signature": "EqQBCqEBAVjVB3vMtvu2TWVmIoTsLvdHzwrZO3IclNvSpozJ46vBmD/UIVmmkIyIOtbC1/9DC5vGrpDvAeCGlNUIjY9qqSX+rF4W527wpC9wNAhXuPvCHbx8mvUdLne624fgD/43Ib+kjPcXWO44sXtSOTOx/P51p+8HOGq+oH1wtyBwaqL4xfO2uYXQ7tPstNM1od4fOQFvZa+GE8xy/R8vYjhUNdk="
+                }
+              },
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796709714,
+        "id": "SZ0Xa6TxH5Kd0-kPm6KB0AI",
+        "model": "gemini-3.5-flash-lite",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 160,
+          "prompt_tokens": 1367,
+          "total_tokens": 1527
+        }
+      }
+    }
+  ],
+  "report_date": "2025-11-24",
+  "date_candidates": [
+    {
+      "date": "2025-11-24",
+      "label": "报告日期",
+      "page": 1,
+      "score": 100,
+      "snippet": "报告日期:2025-11-24"
+    }
+  ],
+  "ocr_text": "【云端表格识别】\n第 1 页\n报告日期：2025-11-24\nLDL-C | 3.25 | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00",
+  "report_name": {
+    "test_name": "血脂检测",
+    "test_name_source": "indicators",
+    "test_name_evidence": [
+      "低密度脂蛋白胆固醇",
+      "高密度脂蛋白胆固醇"
+    ]
+  },
+  "row_sources": [
+    "LDL-C | 3.25 | mmol/L | 0.00-3.40",
+    "HDL-C | 1.32 | mmol/L | 1.00-2.00"
+  ],
+  "rows_match": true,
+  "date_match": true,
+  "elapsed_ms": 9142
+}

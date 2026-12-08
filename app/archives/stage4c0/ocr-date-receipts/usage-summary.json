@@ -1,0 +1,188 @@
+{
+  "cases": [
+    {
+      "case": "baseline",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/baseline-actual.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 10015,
+      "input": 1367,
+      "output": 145,
+      "date": null,
+      "expected_date": null,
+      "rows": null,
+      "test_name": null,
+      "error": null,
+      "raw_dates": [
+        "Report date: 2025-08-14"
+      ],
+      "estimated_usd": "0.0007726"
+    },
+    {
+      "case": "ambiguous",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/ambiguous.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 7490,
+      "input": 1363,
+      "output": 145,
+      "date": null,
+      "expected_date": null,
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "Report Date: 08/09/2025"
+      ],
+      "estimated_usd": "0.0007714"
+    },
+    {
+      "case": "chinese",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/chinese.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 2457,
+      "input": 1363,
+      "output": 113,
+      "date": "2025-11-18",
+      "expected_date": "2025-11-18",
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "报告日期：2025年11月18日"
+      ],
+      "estimated_usd": "0.0006914"
+    },
+    {
+      "case": "english_named",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/english_named.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 12346,
+      "input": 1363,
+      "output": 159,
+      "date": "2025-11-19",
+      "expected_date": "2025-11-19",
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "Report date: 19 November 2025"
+      ],
+      "estimated_usd": "0.0008064"
+    },
+    {
+      "case": "missing",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/missing.json",
+      "attempts": 1,
+      "http": [
+        503
+      ],
+      "ms": 16727,
+      "input": 0,
+      "output": 0,
+      "date": null,
+      "expected_date": null,
+      "rows": null,
+      "test_name": null,
+      "error": "Gemini 暂时无法处理这页报告。",
+      "raw_dates": [],
+      "estimated_usd": null
+    },
+    {
+      "case": "numeric_distinct_roles",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/numeric_distinct_roles.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 9247,
+      "input": 1363,
+      "output": 197,
+      "date": "2025-11-20",
+      "expected_date": "2025-11-20",
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "Specimen Collection Date: 18/11/2025",
+        "Test Date: 2025/11/19",
+        "Report Date: 20251120"
+      ],
+      "estimated_usd": "0.0009014"
+    },
+    {
+      "case": "tilted_low_resolution",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/tilted_low_resolution.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 9142,
+      "input": 1367,
+      "output": 160,
+      "date": "2025-11-24",
+      "expected_date": "2025-11-24",
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "报告日期：2025-11-24"
+      ],
+      "estimated_usd": "0.0008101"
+    },
+    {
+      "case": "two_page_pdf",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060055480728Z/two_page_pdf.json",
+      "attempts": 2,
+      "http": [
+        200,
+        200
+      ],
+      "ms": 11623,
+      "input": 2726,
+      "output": 182,
+      "date": "2025-11-25",
+      "expected_date": "2025-11-25",
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [
+        "采样日期：2025.11.24",
+        "Report Date: November 25, 2025"
+      ],
+      "estimated_usd": "0.0012728"
+    },
+    {
+      "case": "missing",
+      "receipt": ".runtime/family-health-stage4c/date-ocr/20261208T060249510266Z/missing.json",
+      "attempts": 1,
+      "http": [
+        200
+      ],
+      "ms": 13507,
+      "input": 1363,
+      "output": 139,
+      "date": null,
+      "expected_date": null,
+      "rows": true,
+      "test_name": "血脂检测",
+      "error": null,
+      "raw_dates": [],
+      "estimated_usd": "0.0007564"
+    }
+  ],
+  "attempts": 10,
+  "reported_input": 12275,
+  "reported_output": 1240,
+  "estimated_usd_reported_tokens_only": "0.0067825"
+}

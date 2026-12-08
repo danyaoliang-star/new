@@ -7,13 +7,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-temporary = tempfile.TemporaryDirectory(dir=ROOT / '.runtime')
-os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(temporary.name) / 'native.db')
-os.environ['DATA_DIR'] = str(Path(temporary.name) / 'files')
-os.environ['OCR_WORKER'] = '0'
+sys.path.insert(0, str(ROOT))
+from backend.database_config import configure_test_database
+
+temporary = tempfile.TemporaryDirectory()
+configure_test_database(temporary.name, 'native.db')
 for name in ['OPENAI_API_KEY', 'OPENAI_MODEL', 'ASSISTANT_API_KEY', 'ASSISTANT_MODEL']:
     os.environ.pop(name, None)
-sys.path.insert(0, str(ROOT))
 from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from backend.main import app, engine, weekly_today
