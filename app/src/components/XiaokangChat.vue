@@ -138,7 +138,8 @@ function citations(message: Message) {
     sources[source.id] = { label, title: label, target: citationTarget(message.id, source.id) }
   }
   for (const source of message.fact_sources || []) {
-    sources[source.id] = { label: '健康档案', title: `${source.subject} · ${source.name}`, target: citationTarget(message.id, source.id) }
+    const label = source.name ? `档案·${source.name}` : '健康档案'
+    sources[source.id] = { label, title: `${source.subject} · ${source.name}`, target: citationTarget(message.id, source.id) }
   }
   return sources
 }

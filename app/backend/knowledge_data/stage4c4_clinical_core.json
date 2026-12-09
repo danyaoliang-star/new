@@ -1,0 +1,201 @@
+[
+  {
+    "source_key": "cma-t2dm-guideline",
+    "title": "中国2型糖尿病防治指南（2020年版）",
+    "publisher": "中华医学会糖尿病学分会（《中华糖尿病杂志》）",
+    "version": "2020版 / 条目修订 1",
+    "published_on": "2021-04-01",
+    "url": "https://rs.yiigle.com/CN115791202104/1315463.htm",
+    "rights": "学会公开发布指南。条目仅保留独立表述的临床核心事实、适用边界与官方出处链接，不复制原文全文。",
+    "chunks": [
+      {
+        "entry_key": "fbg-ogtt-hba1c-meaning",
+        "title": "空腹血糖、OGTT 与糖化血红蛋白（HbA1c）的含义与区别",
+        "summary": "空腹血糖反映至少 8 小时未进食热量后的基础静脉血浆血糖水平；75g 口服葡萄糖耐量试验（OGTT）2 小时血糖用于标准负荷后的糖耐量评估，不能直接用普通餐后随机血糖替代；糖化血红蛋白（HbA1c）反映近 2–3 个月的平均血糖水平。三项指标反映不同维度，单独一次轻度升高不足以直接确诊糖尿病，需核对采样条件、是否为静脉血浆标本并由医生结合复查结果综合判断。",
+        "category": "glucose",
+        "indicator_code": "fbg",
+        "standard_name": "空腹血糖",
+        "topic": "definition",
+        "aliases": ["空腹血糖", "fbg", "fpg", "糖化血红蛋白", "hba1c", "ogtt", "血糖", "糖尿病"],
+        "keywords": ["空腹", "餐后血糖", "糖耐量", "静脉血浆", "诊断条件"],
+        "audience": "成人血糖与糖尿病科普",
+        "required_facts": [],
+        "applicability": "用于理解常见血糖化验项目的区别及检测条件。普通餐后血糖与标准 75g OGTT 不可混用；实验室参考范围与糖尿病诊断界值、个体化控糖目标属于不同概念。",
+        "section": "第四章 糖尿病的诊断与分型",
+        "page": null
+      },
+      {
+        "entry_key": "diabetes-individualized-target",
+        "title": "实验室参考范围与个体化控糖目标的区别",
+        "summary": "检验报告上的参考范围来源于一般人群统计区间，而糖尿病诊断界值与已确诊患者的个体化控糖目标需由医生结合年龄、病程、低血糖风险、心血管合并症及预期寿命分层确定。存在糖尿病家族史、超重肥胖或血脂血压异常者，即使单次空腹血糖处于参考范围上缘，也应重视生活方式干预并按医嘱定期筛查。",
+        "category": "glucose",
+        "indicator_code": "hba1c",
+        "standard_name": "糖化血红蛋白",
+        "topic": "management",
+        "aliases": ["hba1c", "糖化血红蛋白", "控糖目标", "糖尿病筛查", "糖尿病风险"],
+        "keywords": ["目标", "风险分层", "家族史", "参考范围", "个体化"],
+        "audience": "成人血糖管理",
+        "required_facts": ["adult"],
+        "applicability": "用于说明参考区间、诊断界值与个体化治疗目标的区分；具体控糖目标及复查间隔需由临床医生结合个人情况确定。",
+        "section": "第七章 糖尿病的综合控制目标",
+        "page": null
+      }
+    ]
+  },
+  {
+    "source_key": "bsg-liver-blood-tests-summary",
+    "title": "英国胃肠病学会成人异常肝血检与疑似肝病评估指南要点",
+    "publisher": "British Society of Gastroenterology (BSG, Gut)",
+    "version": "2026要点 / 条目修订 1",
+    "published_on": "2026-01-01",
+    "url": "https://www.bsg.org.uk/BSG/media/BSG-Media/PDFs/gutjnl-2026-339875.pdf",
+    "rights": "基于 BSG 公开指南的独立中文临床要点摘要，保留官方出处链接，不替代原文全文。",
+    "chunks": [
+      {
+        "entry_key": "alt-ast-mild-elevation-causes",
+        "title": "谷丙转氨酶（ALT）与谷草转氨酶（AST）轻度升高的常见原因与联动分析",
+        "summary": "ALT 升高主要提示肝细胞受损或代谢负荷增加，常见可能原因包括代谢相关脂肪性肝病（脂肪肝）、饮酒、近期熬夜或剧烈运动、病毒感染以及药物或保健品相关肝损伤。解读时需结合 AST、GGT、ALP、胆红素及白蛋白整体评估：孤立轻度 ALT 升高且 GGT、ALP、白蛋白正常时，通常不支持明显胆道梗阻或肝脏合成功能受损，但单次化验不能明确病因，也不能排除早期脂肪肝或药物影响，应结合病史、用药史、饮酒史并由医生决定是否复查肝功能及行肝脏超声。",
+        "category": "liver",
+        "indicator_code": "alt",
+        "standard_name": "谷丙转氨酶",
+        "topic": "causes",
+        "aliases": ["alt", "谷丙转氨酶", "丙氨酸氨基转移酶", "ast", "谷草转氨酶", "肝酶", "转氨酶", "脂肪肝"],
+        "keywords": ["轻度升高", "原因", "药物肝损伤", "肝脏超声", "复查"],
+        "audience": "成人肝功能异常评估",
+        "required_facts": ["adult"],
+        "applicability": "适用于成人非紧急轻度转氨酶升高分析。若伴随明显黄疸、皮肤巩膜发黄、尿色深茶样、持续乏力纳差或转氨酶显著升高，应及时就医。",
+        "section": "Initial assessment of abnormal liver blood tests",
+        "page": null
+      },
+      {
+        "entry_key": "bilirubin-protein-pattern",
+        "title": "胆红素分型与白蛋白、球蛋白、白球比的关联解读",
+        "summary": "胆红素异常应区分总胆红素（TBIL）、直接/结合胆红素（DBIL）与间接/非结合胆红素（IBIL），并结合 ALP、GGT 与肝细胞酶判断。孤立轻度直接或总胆红素偏高且 ALP、GGT 及白蛋白正常时，常需排除采血、空腹或轻微溶血等干扰并复查确认。白球比（A/G）是白蛋白与球蛋白的比值，并非独立疾病指标；当总蛋白与白蛋白正常而球蛋白略低导致白球比偏高时，应结合具体蛋白数值与临床情况综合判断。",
+        "category": "liver",
+        "indicator_code": "tbil",
+        "standard_name": "总胆红素",
+        "topic": "definition",
+        "aliases": ["总胆红素", "直接胆红素", "间接胆红素", "tbil", "dbil", "ibil", "球蛋白", "白球比", "白蛋白"],
+        "keywords": ["分型", "关联", "蛋白", "肝功能"],
+        "audience": "成人肝功能综合解读",
+        "required_facts": [],
+        "applicability": "用于理解胆红素分型与蛋白比值的联动关系，不用于黄疸急症的独立诊断。",
+        "section": "Isolated raised bilirubin and liver synthetic markers",
+        "page": null
+      }
+    ]
+  },
+  {
+    "source_key": "kdigo-ckd-2024-summary",
+    "title": "KDIGO 2024 慢性肾脏病评估与管理临床实践指南要点",
+    "publisher": "Kidney Disease: Improving Global Outcomes (KDIGO)",
+    "version": "2024 / 条目修订 1",
+    "published_on": "2024-04-01",
+    "url": "https://kdigo.org/guidelines/ckd-evaluation-and-management/",
+    "rights": "基于 KDIGO 2024 公开指南的独立中文临床要点摘要，保留官方出处链接，不复制原文全文。",
+    "chunks": [
+      {
+        "entry_key": "creatinine-egfr-evaluation",
+        "title": "血肌酐与估算肾小球滤过率（eGFR）的联合解读",
+        "summary": "血肌酐受肌肉量、年龄、性别、高蛋白饮食、剧烈运动及饮水状态等因素影响，单独一次轻度偏高不一定代表慢性肾脏病。临床通常结合血肌酐计算的估算肾小球滤过率（eGFR）以及尿常规/尿白蛋白肌酐比值（UACR）综合评估肾功能。确认慢性肾功能异常通常需要多次检查证实持续性改变，高血压、糖尿病及长期用药人群应重视肾功能随访。",
+        "category": "kidney",
+        "indicator_code": "creatinine",
+        "standard_name": "肌酐",
+        "topic": "definition",
+        "aliases": ["肌酐", "血肌酐", "creatinine", "egfr", "肾小球滤过率", "肾功能", "慢性肾病"],
+        "keywords": ["评估", "尿常规", "复查", "影响因素"],
+        "audience": "成人肾功能评估",
+        "required_facts": ["adult"],
+        "applicability": "用于成人常规体检肾功能指标解读；急性少尿、水肿或肌酐短期急剧升高需及时线下就医。",
+        "section": "Chapter 1: Evaluation of CKD",
+        "page": null
+      },
+      {
+        "entry_key": "uric-acid-management",
+        "title": "血尿酸升高的临床意义与生活管理",
+        "summary": "血尿酸升高（高尿酸血症）与嘌呤代谢、肾脏排泄减少以及高果糖饮料、饮酒、超重肥胖、血脂血压代谢异常密切相关。单次尿酸升高不等于确诊痛风，但是否需要降尿酸药物取决于是否合并痛风发作、肾结石、慢性肾病或心血管高危因素，应由医生评估。日常管理包括限制酒精及含糖饮料、减少高嘌呤内脏及浓肉汤、适量饮水与控制体重。",
+        "category": "kidney",
+        "indicator_code": "ua",
+        "standard_name": "尿酸",
+        "topic": "management",
+        "aliases": ["尿酸", "血尿酸", "高尿酸", "高尿酸血症", "痛风", "ua"],
+        "keywords": ["嘌呤", "饮酒", "生活管理", "代谢"],
+        "audience": "成人尿酸与代谢管理",
+        "required_facts": ["adult"],
+        "applicability": "用于成人无急性关节痛时的体检尿酸解读；急性关节红肿热痛需及时就医。",
+        "section": "Hyperuricemia and kidney/metabolic risk context",
+        "page": null
+      }
+    ]
+  },
+  {
+    "source_key": "chronic-medication-safety-core",
+    "title": "慢病常用药物安全监测要点（血脂、血压、血糖指南汇编）",
+    "publisher": "国家心血管病中心 / 中华医学会心血管病学分会等公开指南摘要",
+    "version": "2024汇编 / 条目修订 1",
+    "published_on": "2024-04-08",
+    "url": "https://www.chinagp.net/CN/Y2024/V27/I20/2429",
+    "rights": "基于公开权威指南的独立中文用药安全要点摘要，仅作健康教育与就医沟通参考，不替代处方与医嘱。",
+    "chunks": [
+      {
+        "entry_key": "statin-liver-muscle-safety",
+        "title": "他汀类降脂药与肝功能、肌酸激酶安全监测要点",
+        "summary": "服用他汀类药物（如阿托伐他汀、瑞舒伐他汀等）期间，部分人可能出现轻度转氨酶（ALT/AST）波动或肌肉酸痛乏力。轻度 ALT 升高时不应自行停药或减量，需结合服药前基线肝功能、合并脂肪肝、饮酒及合用药物/保健品情况，由医生评估是否继续观察、复查肝酶及肌酸激酶（CK）或调整方案。若出现不明原因的明显肌肉疼痛、无力、尿色变深或黄疸，应尽快就医。",
+        "category": "medication",
+        "indicator_code": "alt",
+        "standard_name": "他汀类用药安全",
+        "topic": "management",
+        "aliases": ["他汀", "阿托伐他汀", "瑞舒伐他汀", "降脂药", "肌酸激酶", "肝功能", "用药安全", "副作用", "不良反应"],
+        "keywords": ["肝酶", "肌肉酸痛", "停药", "监测", "复查"],
+        "audience": "成人慢病用药安全",
+        "required_facts": ["adult"],
+        "applicability": "适用于正在服用或咨询他汀类药物的成人；严禁根据本文自行停药、换药或加减剂量。",
+        "section": "降脂药物安全性监测",
+        "page": null
+      },
+      {
+        "entry_key": "antihypertensive-antidiabetic-safety",
+        "title": "降压药与降糖药使用中的通用安全边界",
+        "summary": "高血压与糖尿病常用药物需按医嘱规律使用，单次指标偏高或偏低时不可自行突然停药、加倍服药或混用不明成分保健品。若出现血压明显波动伴头晕胸痛、低血糖症状（出汗、心慌、手抖、意识模糊）或疑似药物不良反应，应记录具体时间、实测数值及实际服药情况，及时联系医生调整方案。",
+        "category": "medication",
+        "indicator_code": null,
+        "standard_name": "降压与降糖用药安全",
+        "topic": "management",
+        "aliases": ["降压药", "降糖药", "氨氯地平", "二甲双胍", "停药", "调药", "加量", "减量", "用药安全", "副作用"],
+        "keywords": ["处方", "医嘱", "低血糖", "不良反应", "危险信号"],
+        "audience": "成人慢病用药安全",
+        "required_facts": ["adult"],
+        "applicability": "适用于慢病长期用药安全提示；所有药物调整均须由接诊医生决定。",
+        "section": "基层慢病用药依从性与安全边界",
+        "page": null
+      }
+    ]
+  },
+  {
+    "source_key": "lifestyle-metabolic-management-core",
+    "title": "心血管代谢风险人群生活方式管理要点",
+    "publisher": "中国营养学会《中国居民膳食指南（2022）》与《中国血脂管理指南（基层版2024年）》公开要点",
+    "version": "2024要点 / 条目修订 1",
+    "published_on": "2024-04-08",
+    "url": "https://www.chinagp.net/CN/Y2024/V27/I20/2429",
+    "rights": "基于公开权威指南的独立中文生活方式管理摘要，保留出处链接，仅作健康管理参考。",
+    "chunks": [
+      {
+        "entry_key": "diet-exercise-alcohol-core",
+        "title": "血脂、血压、血糖及肝酶异常的基础生活方式干预原则",
+        "summary": "生活方式干预是血脂异常、高血压、高血糖及代谢相关脂肪肝的共同基础：饮食上减少饱和脂肪、反式脂肪、精制糖与高盐摄入，增加蔬菜、全谷物和优质蛋白；保持规律有氧运动并结合适量抗阻训练（存在关节受限或心血管症状者应循序渐进并在医生指导下调整强度）；限制饮酒与戒烟、控制体重与腰围、保持规律作息、避免滥用不明成分保健品。",
+        "category": "diet",
+        "indicator_code": null,
+        "standard_name": "生活方式综合管理",
+        "topic": "management",
+        "aliases": ["生活方式", "饮食", "运动", "限酒", "戒烟", "控盐", "减重", "脂肪肝", "血脂管理", "血压管理"],
+        "keywords": ["膳食", "锻炼", "作息", "腰围", "干预"],
+        "audience": "成人慢病与体检异常生活方式管理",
+        "required_facts": [],
+        "applicability": "适用于一般成人慢病预防及体检轻度异常的日常管理；合并严重心肺疾病、肾衰竭或特殊饮食限制者需遵医嘱个体化调整。",
+        "section": "生活方式干预",
+        "page": null
+      }
+    ]
+  }
+]

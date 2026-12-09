@@ -149,16 +149,16 @@ class KnowledgeRetrievalLog(Base):
 
 
 CATEGORIES = {
-    'lipids': ('血脂', '胆固醇', '甘油三酯'),
-    'blood_pressure': ('血压', '高血压'),
-    'glucose': ('血糖',),
-    'liver': ('肝功能',),
-    'kidney': ('肾功能',),
-    'blood_count': ('血常规',),
-    'urinalysis': ('尿常规',),
-    'diet': ('饮食',),
-    'exercise': ('运动',),
-    'medication': ('用药科普',),
+    'lipids': ('血脂', '胆固醇', '甘油三酯', '低密度脂蛋白', '高密度脂蛋白', '脂蛋白', 'ldl', 'hdl', '高脂血症'),
+    'blood_pressure': ('血压', '高血压', '收缩压', '舒张压'),
+    'glucose': ('血糖', '糖尿病', '空腹血糖', '餐后血糖', '糖化血红蛋白', 'hba1c', 'ogtt', '糖耐量', '控糖'),
+    'liver': ('肝功能', '肝酶', '转氨酶', '谷丙', '谷草', '胆红素', '脂肪肝', 'alt', 'ast', 'ggt', 'alp', '白球比', '球蛋白'),
+    'kidney': ('肾功能', '肌酐', 'egfr', '肾小球滤过率', '尿酸', '高尿酸', '痛风', '慢性肾病'),
+    'blood_count': ('血常规', '血红蛋白', '白细胞', '红细胞', '血小板'),
+    'urinalysis': ('尿常规', '尿蛋白', '尿白蛋白'),
+    'diet': ('饮食', '生活方式', '膳食', '限酒', '戒烟', '控盐', '减重', '体重管理'),
+    'exercise': ('运动', '锻炼', '散步', '有氧'),
+    'medication': ('用药科普', '用药安全', '他汀', '降脂药', '降压药', '降糖药', '阿托伐他汀', '瑞舒伐他汀', '氨氯地平', '二甲双胍', '肌酸激酶', '副作用', '不良反应', '停药', '调药'),
 }
 TOPICS = {
     'definition': r'是什么|什么是|什么意思|指什么|释义|代表什么|什么叫',
@@ -285,6 +285,18 @@ _BILINGUAL_TERMS = (
     ('感冒', 'common cold'), ('发热', 'fever'), ('抗生素', 'antibiotic', 'antibiotics'),
     ('适用人群', 'population', 'population group'), ('脚注', 'footnote'),
     ('表格', 'table'), ('单位', 'unit', 'units'), ('血压', 'blood pressure'),
+    ('血脂', 'lipid', 'lipids', 'dyslipidemia'), ('低密度脂蛋白', 'ldl', 'ldl-c', 'low-density lipoprotein'),
+    ('高密度脂蛋白', 'hdl', 'hdl-c', 'high-density lipoprotein'), ('甘油三酯', 'triglyceride', 'triglycerides'),
+    ('总胆固醇', 'total cholesterol'), ('脂蛋白(a)', 'lipoprotein(a)', 'lp(a)'),
+    ('他汀', 'statin', 'statins', 'atorvastatin', 'rosuvastatin'),
+    ('肝功能', 'liver function', 'liver blood tests', 'liver biochemistries'),
+    ('谷丙转氨酶', 'alt', 'alanine aminotransferase'), ('谷草转氨酶', 'ast', 'aspartate aminotransferase'),
+    ('胆红素', 'bilirubin'), ('脂肪肝', 'fatty liver', 'steatotic liver', 'masld', 'nafld'),
+    ('血糖', 'blood glucose', 'plasma glucose'), ('空腹血糖', 'fasting plasma glucose', 'fasting blood glucose', 'fpg', 'fbg'),
+    ('糖化血红蛋白', 'hba1c', 'glycated hemoglobin', 'glycated haemoglobin'), ('糖尿病', 'diabetes', 'diabetes mellitus'),
+    ('肾功能', 'kidney function', 'renal function'), ('肌酐', 'creatinine'),
+    ('肾小球滤过率', 'egfr', 'glomerular filtration rate'), ('尿酸', 'uric acid', 'urate', 'hyperuricemia'),
+    ('生活方式', 'lifestyle', 'lifestyle modification', 'lifestyle intervention'),
 )
 _embedding_model = None
 _embedding_error = None
@@ -473,6 +485,8 @@ def retrieve(db, question, *, report_codes=(), facts=(), limit=None, trace_id=No
         if not required.issubset(facts):
             continue
         if chunk.category != 'full_text':
+            if explicit_categories and chunk.category not in explicit_categories and chunk.id not in aliases and not (codes and chunk.indicator_code in codes):
+                continue
             if codes and chunk.indicator_code and chunk.indicator_code not in codes:
                 continue
             if definition_only and (codes or aliases) and chunk.topic != 'definition':
@@ -483,16 +497,22 @@ def retrieve(db, question, *, report_codes=(), facts=(), limit=None, trace_id=No
         content_value = normalize(' '.join((document.title or '', chunk.chapter_path or '',
                                             chunk.original_text or chunk.summary or '')))
         if requested_concepts:
-            missing_concept = False
+            matched_concepts = 0
             for group in requested_concepts:
                 if any(normalize(term) in content_value for term in group):
+                    matched_concepts += 1
                     continue
                 if any(normalize(term) == 'unit' or normalize(term) == 'units' for term in group) and re.search(
                         r'\b(?:mmhg|mmol/l|mg/dl|ml/min|l/min|bpm|kg|g|ml|%)\b', content_value):
+                    matched_concepts += 1
                     continue
-                missing_concept = True
-                break
-            if missing_concept:
+            # For multi-concept / multi-indicator questions, a single chunk only needs to cover
+            # at least one requested concept; requiring ALL concepts in one chunk drops valid hits
+            # when indicators live in separate chunks (e.g. creatinine + uric acid).
+            if chunk.category == 'full_text' and len(requested_concepts) <= 2:
+                if matched_concepts < len(requested_concepts):
+                    continue
+            elif matched_concepts == 0:
                 continue
         if time_sensitive_start and chunk.category == 'full_text':
             body = normalize(chunk.original_text or chunk.summary or '')
@@ -596,9 +616,12 @@ def retrieve(db, question, *, report_codes=(), facts=(), limit=None, trace_id=No
     for chunk_id, (chunk, document) in candidates_by_id.items():
         lex_rank = lexical_ranks.get(chunk_id)
         vec_rank = vector_ranks.get(chunk_id)
-        semantic_hit = (vec_rank is not None
-                        and vector_scores.get(chunk_id, -1.0) >= float(os.getenv('KNOWLEDGE_VECTOR_MIN_SCORE', '0.66'))
-                        and lex_rank is not None)
+        vec_min = float(os.getenv('KNOWLEDGE_VECTOR_MIN_SCORE', '0.66'))
+        vec_score = vector_scores.get(chunk_id, -1.0)
+        semantic_hit = vec_rank is not None and (
+            (vec_score >= vec_min and lex_rank is not None)
+            or (vec_score >= max(vec_min + 0.04, 0.72) and len((chunk.original_text or chunk.summary or '').strip()) >= 60)
+        )
         fulltext_rank = fulltext_ranks.get(chunk_id)
         if not lex_rank and not semantic_hit:
             continue

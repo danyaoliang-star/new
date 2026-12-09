@@ -12,7 +12,7 @@ from contextvars import ContextVar
 
 import anyio
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from typing import Literal
 
 from backend.indicator_catalog import canonical_unit
@@ -23,8 +23,8 @@ from backend.medical_context import (
 from backend.report_analysis import report_interpretation_prompt
 from backend import clinical_applicability, report_judgment, report_time_support
 from backend.assistant_evidence import (CITATION_PROMPT, REPORT_PROVENANCE_GUIDANCE, citation_claims, citation_issue, classified_decision_issue,
-                                        cited_ids, external_record_attribution_issue, fact_citation_issue, fact_cited_ids,
-                                        FACT_CITATION_PROMPT, observation_readback, publication_claims, reviewed_fragments, sampled_state_issue, trend_claim_issue,
+                                        cited_ids, dedupe_paragraph_citations, external_record_attribution_issue, fact_citation_issue, fact_cited_ids,
+                                        FACT_CITATION_PROMPT, observation_readback, prune_empty_markdown_structure, publication_claims, reviewed_fragments, sampled_state_issue, trend_claim_issue,
                                         validated_model_text)
 
 _request = ContextVar('report_request', default=None)
@@ -199,6 +199,13 @@ class Finding(BaseModel):
     claim: int | None = Field(default=None, ge=0)
     verdict: Literal['error', 'supported'] = 'error'
 
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_block_alias(cls, data):
+        if isinstance(data, dict) and 'block' not in data and 'paragraph' in data:
+            return {**data, 'block': data['paragraph']}
+        return data
+
     _review_index = field_validator('block', 'claim', mode='before')(review_index)
 
 
@@ -220,11 +227,21 @@ class ClinicalUse(BaseModel):
 
 class Review(BaseModel):
     model_config = ConfigDict(strict=True)
-    issues: list[Finding]
+    issues: list[Finding] = Field(default_factory=list)
     independent: list[int] = Field(default_factory=list)
     observation_scope: list[report_time_support.Scope] = Field(default_factory=list)
     time_checks: list[report_time_support.Use] = Field(default_factory=list)
     clinical_uses: list[ClinicalUse] = Field(default_factory=list)
+
+    @model_validator(mode='before')
+    @classmethod
+    def require_review_payload(cls, data):
+        if isinstance(data, dict):
+            if not any(key in data for key in ('issues', 'independent', 'clinical_uses', 'time_checks', 'observation_scope')):
+                raise ValueError('empty review object')
+            if data.get('issues') is None:
+                return {**data, 'issues': []}
+        return data
 
     @field_validator('independent', mode='before')
     @classmethod
@@ -351,9 +368,12 @@ def review_blocks(blocks, evidence, question, hints, call):
                         review.issues.append(Finding(block=index, kind='source_check', reason=reason, quote=quote))
             return review
         except ReportFailure as exc:
-            if exc.stage not in ('output_parse', 'empty_output') or attempt:
+            if exc.stage not in ('output_parse', 'empty_output', 'api_request') or attempt:
                 raise
-            instructions += ' 上次响应不完整，仅返回规定的 JSON 和最必要的核对依据。'
+            if exc.stage in ('output_parse', 'empty_output'):
+                instructions += ' 上次响应不完整，仅返回规定的 JSON 和最必要的核对依据。'
+            else:
+                event('review_retry', cause=exc.stage, attempt=attempt + 1)
         except (ValidationError, ValueError) as exc:
             codes = ([e['type'] for e in exc.errors(include_input=False, include_context=False)]
                      if isinstance(exc, ValidationError) else ['invalid_block_index'])
@@ -363,13 +383,27 @@ def review_blocks(blocks, evidence, question, hints, call):
 
 
 def json_text(raw):
-    match = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', raw.strip(), flags=re.S | re.I)
-    return match[1] if match else raw
+    text = (raw or '').strip()
+    fenced = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, flags=re.S | re.I)
+    if fenced:
+        return fenced[1].strip()
+    start, end = text.find('{'), text.rfind('}')
+    if start != -1 and end > start:
+        return text[start:end + 1]
+    return text
 
 
 def parse_review(raw, block_count):
     review = Review.model_validate_json(json_text(raw))
     indices = set(review.independent) | {f.block for f in review.issues}
+    if block_count > 0 and indices and min(indices) >= 1 and max(indices) == block_count:
+        review.independent = [i - 1 for i in review.independent]
+        for finding in review.issues:
+            finding.block -= 1
+        for use in review.clinical_uses:
+            if use.block >= 1:
+                use.block -= 1
+        indices = set(review.independent) | {f.block for f in review.issues}
     if any(i < 0 or i >= block_count for i in indices):
         raise ValueError('invalid block index')
     # A supported observation is not a revision request. Hard local failures are
@@ -632,15 +666,23 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
 
     if structured:
         return analyze_judgment(evidence, system, history, question, generate, check, publish, progress)
-    if publish is not None:
-        preview = ReportPreview(check, publish)
-        anyio.from_thread.run(progress, 'generating_report')
+    raw = ''
+    for attempt in range(2):
         try:
-            raw = generate(system, history, question, report_analysis=True, evidence=evidence, delta=preview.receive)
-        finally:
-            anyio.from_thread.run(preview.close)
-    else:
-        raw = generate(system, history, question, report_analysis=True, evidence=evidence)
+            if publish is not None and attempt == 0:
+                preview = ReportPreview(check, publish)
+                anyio.from_thread.run(progress, 'generating_report')
+                try:
+                    raw = generate(system, history, question, report_analysis=True, evidence=evidence, delta=preview.receive)
+                finally:
+                    anyio.from_thread.run(preview.close)
+            else:
+                raw = generate(system, history, question, report_analysis=True, evidence=evidence)
+            break
+        except ReportFailure as exc:
+            if exc.stage not in ('output_parse', 'empty_output') or attempt:
+                raise
+            event('generate_retry', cause=exc.stage, attempt=attempt + 1)
     draft = validated_model_text(raw).strip()
     blocks = report_sections(draft)
     draft = '\n\n'.join(blocks)
@@ -792,7 +834,7 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
     missing = missing_readings(draft, findings)
     if not review.issues and not missing:
         event('accepted', blocks=len(blocks))
-        return draft
+        return prune_empty_markdown_structure(dedupe_paragraph_citations(draft))
 
     safe = retain(blocks, review)
     for kind in {finding.kind for finding in review.issues}:
@@ -823,7 +865,7 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
             revised_text = '\n\n'.join(revised)
             if revised and not revised_review.issues and not missing_readings(revised_text, findings):
                 event('accepted_after_repair')
-                return revised_text
+                return prune_empty_markdown_structure(dedupe_paragraph_citations(revised_text))
             safe = retain(blocks, review) or retain(revised, revised_review)
             event('repair_failed', remaining=len(revised_review.issues), cause=failure_stage)
         except (HTTPException, ValueError) as exc:
@@ -839,8 +881,10 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
     if readings:
         safe.append('## 可核对的报告记录\n\n' + '\n'.join(readings))
     if safe:
-        event('partial_analysis', retained=len(safe), supplemental_readings=len(readings))
-        return '\n\n'.join(safe) + '\n\n部分临床解释未完成交叉核验，以上保留已核对的内容。'
+        cleaned_body = prune_empty_markdown_structure(dedupe_paragraph_citations('\n\n'.join(safe)))
+        if cleaned_body:
+            event('partial_analysis', retained=len(safe), supplemental_readings=len(readings))
+            return cleaned_body + '\n\n部分临床解释未完成交叉核验，以上保留已核对的内容。'
     raise ReportFailure(failure_stage)
 
 

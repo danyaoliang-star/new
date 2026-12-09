@@ -563,8 +563,24 @@ _MODEL_SECTIONS = {
     'history': {'history', 'family_history', 'event'}, 'medication': {'medication', 'allergy'},
     'preference': {'habit'},
 }
-_HABIT_INTERESTS = (('运动', '活动', '步行', '锻炼', '散步', '短走'), ('睡眠', '作息', '夜班', '轮班'),
-                    ('饮食', '食物', '吃饭', '少油', '清淡', '控糖'), ('喝水', '饮水', '补水'), ('膝', '楼梯', '上下楼', '爬楼'))
+_HABIT_INTERESTS = (
+    ('运动', '活动', '步行', '锻炼', '散步', '短走', '健身', '有氧'),
+    ('睡眠', '作息', '夜班', '轮班', '倒班', '熬夜', '补觉', '休息', '时间不固定'),
+    ('饮食', '食物', '吃饭', '少油', '清淡', '控糖', '控盐', '限酒', '膳食'),
+    ('喝水', '饮水', '补水'),
+    ('膝', '楼梯', '上下楼', '爬楼', '关节'),
+)
+_LIFESTYLE_MGMT_CUES = re.compile(
+    r'生活方式|生活习惯|日常(?:健康)?管理|健康管理|管理(?:自己|本人|我)的?健康|'
+    r'执行(?:困难|限制|障碍)|日常(?:注意|安排|习惯)|平时(?:应该|该|需要)?(?:注意|留意|怎么)|'
+    r'怎么(?:调整|安排|改善)(?:生活|作息|运动|饮食|健康)'
+)
+_OPEN_PERSONAL_HEALTH_CUES = re.compile(
+    r'(?:(?:应该|该|要|可以)?(?:怎么|如何|怎样).{0,10}(?:降低|控制|预防|管理|改善|调整|安排)|'
+    r'管理(?:自己|本人|我)的?健康|日常(?:健康)?管理|生活方式管理|'
+    r'平时(?:应该|该|需要)(?:注意|留意)(?:些)?什么)'
+)
+_NARROW_CHECK_OR_SUSCEPTIBILITY = re.compile(r'核对|还需要确认|隐患吗|容易得|会不会(?:也)?得|什么时间登记')
 _RECORD_ENTRY = re.compile(r'(?:我|本人)(?:已)?(?:把[^，。；？！]{1,40})?(?:登记|填报|录入)(?:过|的|了|为)')
 _RISK_PROTOTYPES = (
     '结合我的个人情况，我以后得这种病的健康风险大吗',
@@ -724,6 +740,18 @@ def noteworthy_health_statement(question: str) -> bool:
     return False
 
 
+def is_open_personal_health_consultation(question: str, *, prior_questions=()) -> bool:
+    """Detect open-ended personalized health/risk action consultations without over-triggering narrow queries."""
+    text = (question or '').strip()
+    if not text or _UNRELATED_ANATOMY.search(text):
+        return False
+    if _COMPARABILITY_ONLY.search(text) or _RECORD_DISPUTE_ONLY.search(text) or _NARROW_CHECK_OR_SUSCEPTIBILITY.search(text):
+        return False
+    if not requests_personal_context(text, prior_questions=prior_questions):
+        return False
+    return bool(_OPEN_PERSONAL_HEALTH_CUES.search(text))
+
+
 def model_context_rows(rows, question, *, sections=None, member_relation=None, self_profile: bool | None = None,
                        owner_session: bool = True, prior_questions=(), allow_implicit_family_risk: bool = False,
                        explicit_member_bound: bool = False):
@@ -746,14 +774,28 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
     explicit_member_ref = bool(_EXPLICIT_CURRENT_MEMBER.search(question))
     relatives = {role for role, terms in _FAMILY.items() if role in relative_question
                  or any(term != '亲属' and term in relative_question for term in terms)}
-    family_scope = bool(relatives or re.search(r'家族(?:病)?史|家里人|亲属病史|家族里', relative_question))
+    family_scope = bool(relatives or re.search(
+        r'家族(?:病)?史|家里人|家里(?:也|又|一直)?有.{0,10}(?:病|史|患)|亲属病史|家族里|长辈.{0,8}(?:病|史)',
+        relative_question,
+    ))
     own_scope = not family_scope or bool(re.search(
-        r'我自己|我本人|我的(?:个人|既往|病史|疾病|用药|过敏)|我和|和我是不是|他自己|她自己', question))
+        r'我自己|我本人|我平时|我日常|我(?:该|需要|应该|怎么)|对我(?:来说|而言)|'
+        r'我的(?:个人|既往|病史|疾病|用药|过敏|生活|作息|习惯|运动|饮食|夜班|轮班|健康管理|情况)|'
+        r'我和|和我是不是|他自己|她自己|'
+        r'(?:夜班|轮班|倒班|生活方式|生活习惯|执行困难|执行限制)',
+        question,
+    ))
     implicit_family_risk = bool(
         allow_implicit_family_risk and not family_scope and own_scope
         and (explicit_member_bound or is_self or explicit_member_ref or current_profile_named)
         and is_personal_risk_consultation(question, prior_questions=prior_questions)
     )
+    open_personal = bool(
+        allow_implicit_family_risk and own_scope
+        and (explicit_member_bound or is_self or explicit_member_ref or current_profile_named)
+        and is_open_personal_health_consultation(question, prior_questions=prior_questions)
+    )
+    broad_open_health = bool(open_personal and not _has_clinical_domain(direct_query))
     allowed = None if sections is None else set().union(*(_MODEL_SECTIONS.get(section, set()) for section in sections))
     medication_names = {name for row in rows if row['kind'] == 'medication'
                         and (name := health_facts.comparable_name(row['data'].get('name', ''))) and name in query}
@@ -786,7 +828,9 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
                 relevant = exact or topic or (not _has_clinical_domain(query)
                                               and bool(re.search(r'家族(?:病)?史|(?:哪些|什么)病|家里人的病史', question)))
             elif implicit_family_risk:
-                relevant = exact or topic
+                relevant = exact or topic or broad_open_health
+            elif broad_open_health:
+                relevant = True
             else:
                 continue
         elif not own_scope:
@@ -796,14 +840,22 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
                 relevant = exact and include_prescribed
             else:
                 relevant = exact or (not medication_names and bool(
-                    (data.get('status') == 'active' and _CURRENT_MEDICATION.search(question))
+                    (data.get('status') == 'active' and (_CURRENT_MEDICATION.search(question) or open_personal))
                     or (_PAST_MEDICATION.search(question) and re.search(r'药|服用', question) and data.get('status') != 'active')))
         elif kind == 'allergy':
             relevant = exact or bool(re.search(r'(?:我的|本人|该成员|当前成员)(?:既往)?过敏(?:史|记录)|过敏原有哪些', question))
         elif kind == 'habit':
-            relevant = exact or _same_topic(query, name, _HABIT_INTERESTS)
+            habit_text = health_facts.comparable_name(f"{data.get('name', '')} {data.get('detail', '')}")
+            relevant = (
+                exact
+                or _same_topic(query, habit_text, _HABIT_INTERESTS)
+                or ((bool(_LIFESTYLE_MGMT_CUES.search(question)) or open_personal) and row['record_type'] in ('barrier', 'habit', 'preference'))
+            )
         else:
-            relevant = exact or (kind == 'history' and clinical_topic_matches(history_query, name))
+            relevant = exact or (kind == 'history' and (
+                clinical_topic_matches(history_query, name)
+                or (broad_open_health and row['record_type'] != 'denied_history')
+            ))
         if relevant:
             matching.append((not exact, kind == 'family_history' and not family_scope, row))
     return [row for _, _, row in sorted(matching, key=lambda result: (result[0], result[1]))]

@@ -65,6 +65,13 @@ EXTRA_TERMS = {
     'ft3': ('free triiodothyronine', 'free T3'),
     'ua': ('uric acid', 'urate'),
     'tbil': ('total bilirubin',),
+    'dbil': ('direct bilirubin', 'conjugated bilirubin', '直接胆红素', '结合胆红素'),
+    'ibil': ('indirect bilirubin', 'unconjugated bilirubin', '间接胆红素', '非结合胆红素'),
+    'alb': ('albumin', '白蛋白'),
+    'glob': ('globulin', '球蛋白'),
+    'ag': ('albumin/globulin ratio', 'A/G', '白球比'),
+    'tp': ('total protein', '总蛋白'),
+    'tba': ('total bile acid', '总胆汁酸'),
     'ckmb': ('creatine kinase mb', 'CKMB'),
 }
 
@@ -250,11 +257,12 @@ def population_exclusion(chunk, document, profile):
     return None
 
 
-def _special_scope(chunk, document, plan, question, profile):
+def _special_scope(chunk, document, plan, question, profile, facts=()):
     path = _normalize(chunk.chapter_path or chunk.section)
     body = _normalize(chunk.original_text or chunk.summary)
     article = _normalize(document.title)
     question = _normalize(question)
+    has_medication_context = bool(_MEDICATION_REQUEST.search(question) or 'medication' in facts)
     if _LEARNING.search(body[:120]) or re.match(r'^\s*(?:figure|图)\s*[0-9一二三四五六七八九十]', body):
         return 'learning_or_figure_caption'
     if body.startswith('表格:') and _LOW_RISK.search(body.splitlines()[0]) and not _LOW_RISK.search(question):
@@ -275,9 +283,9 @@ def _special_scope(chunk, document, plan, question, profile):
     document_topics = {group for group, terms in TOPIC_TERMS.items() if _mentions(article, terms)}
     if document_topics and not document_topics.intersection(plan.groups):
         return 'different_document_topic'
-    if _DOSING_SECTION.search(path) and not _MEDICATION_REQUEST.search(question):
+    if _DOSING_SECTION.search(path) and not has_medication_context:
         return 'dosing_scope_unspecified'
-    if (_RESEARCH_OR_DRUG.search(path) and not _MEDICATION_REQUEST.search(question)
+    if (_RESEARCH_OR_DRUG.search(path) and not has_medication_context
             and not _ASSESSMENT_SECTION.search(path.split(' / ')[-1])):
         return 'treatment_scope_unspecified'
     return None
@@ -418,7 +426,7 @@ def expand_referenced_tables(db, found, rows, plan, question, profile, facts, ab
                     and set(part_numbers) == set(range(len(parts)))
                     and all(chunk.location.get('part_count', len(parts)) == len(parts) for chunk, _ in parts))
         for chunk, document in parts:
-            scope = _special_scope(chunk, document, plan, question, profile)
+            scope = _special_scope(chunk, document, plan, question, profile, facts)
             if (population_exclusion(chunk, document, profile) or scope not in (None, 'risk_group_unspecified')
                     or not set(chunk.required_facts or []).issubset(facts)):
                 complete = False
@@ -472,7 +480,7 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
     facts = set(facts)
     eligible, excluded = [], {}
     for chunk, document in rows:
-        reason = population_exclusion(chunk, document, profile) or _special_scope(chunk, document, plan, question, profile)
+        reason = population_exclusion(chunk, document, profile) or _special_scope(chunk, document, plan, question, profile, facts)
         if reason or not set(chunk.required_facts or []).issubset(facts):
             reason = reason or 'required_facts'
             excluded[reason] = excluded.get(reason, 0) + 1
@@ -516,7 +524,7 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
         score += 0.08 if topic_heading else 0.0
         score += 0.13 if clinical else 0.0
         score += 0.05 if len(markers) > 1 else 0.0
-        score += min(0.08, max(0.0, (similarity or 0) - 0.25) * 0.20)
+        score += min(0.14, max(0.0, (similarity or 0) - 0.25) * 0.28)
         if plan.intent in ('review', 'measurement', 'management', 'comparison') and _ASSESSMENT_SECTION.search(section):
             score += 0.09
         if plan.intent == 'definition' and markers:

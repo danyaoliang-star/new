@@ -443,7 +443,17 @@ def fact_citation_issue(text, facts):
             return '本人否认病史只能归因于本人自述'
         for identifier in identifiers:
             fact = available[identifier]
-            if health_facts.comparable_name(fact['name']) not in health_facts.comparable_name(claim):
+            fact_name = health_facts.comparable_name(fact['name'])
+            claim_norm = health_facts.comparable_name(claim)
+            habit_detail = health_facts.comparable_name((fact.get('data') or {}).get('detail', '')) if fact['kind'] == 'habit' else ''
+            habit_tokens = [tok for tok in re.findall(r'[\u4e00-\u9fff]{2,4}', habit_detail)
+                            if tok not in ('每周', '每天', '平时', '情况', '不适合', '固定', '比较', '目前')] if habit_detail else []
+            name_matched = (
+                fact_name in claim_norm
+                or (len(fact_name) >= 4 and any(part in claim_norm for part in (fact_name[-2:], fact_name[:2]) if len(part) >= 2 and part not in ('疾病', '病史', '用药', '药物', '症状', '异常')))
+                or (fact['kind'] == 'habit' and any(tok in claim_norm for tok in habit_tokens))
+            )
+            if not name_matched:
                 return '结构化健康事实与句中的疾病、用药或事件不匹配'
             if fact['kind'] == 'family_history' and not any(term in claim for term in _PHRASING_RELATIONS.get(fact['subject'], (fact['subject'],))):
                 return '家族病史句须注明患病亲属主体'
@@ -572,12 +582,25 @@ def retain_checked_fragments(text, issue, *, rejected_quotes=()):
 
 def reviewed_fragments(blocks, rejected, issue, *, independent=None):
     retained = []
+    previous_dropped = False
     for index, block in enumerate(blocks):
         if index in rejected:
-            if text := retain_checked_fragments(block, issue, rejected_quotes=rejected[index]):
+            text = retain_checked_fragments(block, issue, rejected_quotes=rejected[index])
+            if text:
                 retained.append(text)
-        elif independent is None or index in independent:
-            retained.append(block)
+                previous_dropped = False
+            else:
+                previous_dropped = True
+        else:
+            # Clean blocks with no review findings should not be silently dropped
+            # merely because the reviewer omitted their index from `independent`,
+            # unless they explicitly depend on a dropped preceding block or fail local checks.
+            dependent_opener = bool(previous_dropped and re.match(r'^(?:这|该|因此|由此|据此|由上)', block.strip()))
+            if not dependent_opener and (independent is None or index in independent or not issue(block)):
+                retained.append(block)
+                previous_dropped = False
+            else:
+                previous_dropped = True
     return retained
 
 
@@ -892,15 +915,119 @@ def strip_citations(text, valid):
     return CITATION.sub(lambda match: f'[{key}]' if (key := _canonical_citation(match[1])) in valid else '', text)
 
 
+_ALL_CITATION_TOKEN = re.compile(r'(?:KB|REPORT|FACT)-[0-9A-Z_-]+', re.I)
+_GROUPED_CITATION = re.compile(
+    r'[\[【]\s*((?:(?:KB|REPORT|FACT)-[0-9]{1,12})(?:\s*[,，、;；]\s*(?:KB|REPORT|FACT)-[0-9]{1,12})+)\s*[\]】]',
+    re.I,
+)
+
+
+def _expand_grouped_citations(match):
+    tokens = re.findall(r'(?:KB|REPORT|FACT)-[0-9]{1,12}', match[1], flags=re.I)
+    return ' '.join(f'[{_canonical_citation(token)}]' for token in tokens)
+
+
 def validated_model_text(text):
     # Sources are rendered by the application from verified metadata.
     text = MARKDOWN_LINK.sub(r'\1', text)
     text = _MATH_BOUNDARY.sub(lambda match: ' '.join(filter(None, (
         _MATH_OPERATORS[match['operator']], match['value'], match['unit']))), text)
     text = re.sub(r'\[(本次无相关指标|本次未提供|指标变化计算|测量口径核对)\]', r'（\1）', text)
-    pattern = r'\[\s*(' + CITATION_TOKEN.pattern + r')\s*\]|【\s*(' + CITATION_TOKEN.pattern + r')\s*】|(' + CITATION_TOKEN.pattern + r')'
+    text = _GROUPED_CITATION.sub(_expand_grouped_citations, text)
+    pattern = r'\[\s*(' + _ALL_CITATION_TOKEN.pattern + r')\s*\]|【\s*(' + _ALL_CITATION_TOKEN.pattern + r')\s*】|(' + _ALL_CITATION_TOKEN.pattern + r')'
     text = re.sub(pattern, lambda match: '[' + _canonical_citation(next(part for part in match.groups() if part)) + ']', text, flags=re.I)
     return FACT_CITATION.sub(lambda match: f'[{_canonical_citation(match[1])}]', text)
+
+
+_ANY_BRACKET_CITATION = re.compile(r'\[((?:KB|REPORT|FACT)-[0-9]{1,12})\]')
+
+
+def dedupe_paragraph_citations(text):
+    """Reduce repeated identical citations within the same paragraph after verification passes."""
+    if not text:
+        return text
+    paragraphs = re.split(r'(\r?\n[ \t]*\r?\n)', text)
+    cleaned = []
+    for part in paragraphs:
+        if not part or re.fullmatch(r'\r?\n[ \t]*\r?\n', part):
+            cleaned.append(part)
+            continue
+        seen = set()
+
+        def _keep_first(match):
+            key = _canonical_citation(match[1])
+            if key in seen:
+                return ''
+            seen.add(key)
+            return f'[{key}]'
+
+        updated = _ANY_BRACKET_CITATION.sub(_keep_first, part)
+        updated = re.sub(r'[ \t]{2,}', ' ', updated)
+        updated = re.sub(r'[ \t]+([，。；！？、.,;!?])', r'\1', updated)
+        cleaned.append(updated.strip())
+    return ''.join(cleaned)
+
+
+_MD_HEADING_LINE = re.compile(r'^\s*(#{1,6})\s+\S')
+_BOLD_SUBHEADING_LINE = re.compile(
+    r'^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?\*\*[^*\n]{1,48}\*\*\s*[:：]?\s*$'
+)
+_EMPTY_BULLET_LINE = re.compile(
+    r'^\s*(?:[-*•]|(?:\d+[.、)）]))\s*(?:\*\*[^*\n]{1,36}\*\*\s*[:：]?\s*)?$'
+)
+
+
+def _heading_level(line):
+    m = _MD_HEADING_LINE.match(line)
+    if m:
+        return len(m.group(1))
+    if _BOLD_SUBHEADING_LINE.match(line):
+        return 7
+    return 0
+
+
+def prune_empty_markdown_structure(text):
+    """Remove orphaned headings and empty list items left behind after review pruning.
+
+    Never fabricates or inserts unverified medical text; only removes structurally empty shells.
+    """
+    if not text:
+        return text
+    lines = text.splitlines()
+    # Pass 1: drop empty list items (e.g. "- ", "1. ", "- **血脂变化：**")
+    lines = [line for line in lines if not _EMPTY_BULLET_LINE.match(line)]
+
+    # Pass 2: iteratively remove headings/subheadings with no substantive body before the next
+    # same-or-higher-level heading or end of text.
+    changed = True
+    while changed:
+        changed = False
+        keep = [True] * len(lines)
+        for i, line in enumerate(lines):
+            level = _heading_level(line)
+            if not level:
+                continue
+            has_body = False
+            for j in range(i + 1, len(lines)):
+                nxt = lines[j].strip()
+                if not nxt:
+                    continue
+                nxt_level = _heading_level(lines[j])
+                if nxt_level:
+                    if nxt_level <= level:
+                        break
+                    # A child heading counts only if it itself has body; next iteration cleans if empty.
+                    continue
+                has_body = True
+                break
+            if not has_body:
+                keep[i] = False
+                changed = True
+        lines = [line for idx, line in enumerate(lines) if keep[idx]]
+
+    out = '\n'.join(lines)
+    out = re.sub(r'\n{3,}', '\n\n', out)
+    return out.strip()
 
 
 def redact_text(text, identity_values):
