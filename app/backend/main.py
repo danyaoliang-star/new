@@ -58,7 +58,9 @@ from backend.report_labels import extract_report_label
 from backend.family_rules import LPA_CODES, RELATIONSHIPS, REFERENCES as FAMILY_REFERENCES, assess_lpa, family_lpa_signals
 from backend.health_memory import CATEGORIES as MEMORY_CATEGORIES, fingerprint as memory_fingerprint, proposed_memory, is_memory_query, matching_memories, memory_answer, requests_local_only, without_local_instructions
 
-from backend.plan_wizard import WizardRequest, WizardConfirm, Candidate, model_tasks, plan_timing, task_options
+from backend.plan_wizard import (WizardRequest, WizardConfirm, Candidate, build_plan_change_proposal,
+                                 classify_active_plan_action, infer_chat_plan_request, is_plan_draft_modification,
+                                 model_tasks, needs_plan_safety_clarification, plan_timing, task_options)
 from backend.plan_execution import (CHECKIN_STATES, execution_log, percent, PlanSchedule, calendar_days, migrate_plan_execution, planned_on,
                                     plan_statistics, plan_status, pause_ranges, scheduled_weekday)
 
@@ -1072,6 +1074,20 @@ def message_json(db, message):
                 # Saved citations are historical snapshots; toggling a source affects new answers only.
                 if saved.get('analysis_kind'):
                     result['analysis_kind'] = saved['analysis_kind']
+                if saved.get('plan_draft_id'):
+                    draft_row = db.get(PlanWizardDraft, saved['plan_draft_id'])
+                    if draft_row and draft_row.member_id == message.member_id and draft_row.created_by == message.account_id:
+                        result['plan_draft'] = wizard_json(draft_row, db)
+                if saved.get('plan_change_draft'):
+                    change = dict(saved['plan_change_draft'])
+                    target_plan = db.get(Plan, change.get('plan_id'))
+                    if not target_plan or target_plan.member_id != message.member_id or target_plan.archived_at:
+                        change['state'] = 'stale'
+                    elif target_plan.revision == change.get('base_revision'):
+                        change['state'] = 'pending'
+                    else:
+                        change['state'] = 'applied'
+                    result['plan_change_draft'] = change
                 deps = saved.get('dependencies') or {}
                 if saved.get('dependencies') and not analysis_dependencies_current(
                         db, db.get(Member, message.member_id), saved['dependencies']):
@@ -5064,12 +5080,16 @@ def save_conversation_action(db, account, member, conversation, question, mode, 
     if mode == 'plan_create':
         try:
             wizard_access(db, account, member.id)
-            answer = '我会带你进入计划向导。先核对目标、执行限制和愿意使用的资料，确认草稿后计划才会生效。'
+            answer = '我已整理你的计划需求。可以在下方直接生成可执行草稿，核对或修改后确认才会生效；如需手动分步配置，也可以打开完整计划向导。'
         except HTTPException as exc:
             if exc.status_code != 403:
                 raise
             mode = 'plan_unavailable'
             answer = '这个档案当前没有制定计划所需的权限。请切换到你可维护的档案，或请档案所有者确认权限。'
+    elif mode == 'plan_cancelled':
+        answer = '已取消当前计划草稿，未创建任何计划。如需重新制定，随时告诉我你的目标。'
+    elif mode == 'plan_confirm_hint':
+        answer = '为确保安全，计划不会通过文字自动激活。请点击上方草稿卡片中的「确认并创建计划」按钮完成确认，确认后立即接入打卡与日历。'
     elif mode == 'plan_lookup':
         try:
             access(db, account, member.id, 'supervise')
@@ -5223,6 +5243,335 @@ def build_synthesis_coverage(question, codes, rows, background, *, include_histo
     return coverage
 
 
+def active_conversation_plan_draft(db, account_id, member_id, conversation_id):
+    """Find the latest unconfirmed plan draft in this conversation (if not already cancelled)."""
+    if conversation_id is None:
+        return None
+    rows = assistant_history(db, account_id, member_id, limit=12, conversation_id=conversation_id)
+    for row in reversed(rows):
+        if row.role != 'assistant':
+            continue
+        if row.mode == 'plan_cancelled':
+            return None
+        knowledge_row = db.get(MessageKnowledge, row.id)
+        if not knowledge_row:
+            continue
+        saved = json.loads(knowledge_row.sources)
+        if isinstance(saved, dict) and saved.get('plan_draft_id'):
+            draft_row = db.get(PlanWizardDraft, saved['plan_draft_id'])
+            if (draft_row and draft_row.member_id == member_id and draft_row.created_by == account_id
+                    and not draft_row.confirmed_at):
+                return draft_row, WizardRequest.model_validate_json(draft_row.request_json)
+            return None
+    return None
+
+
+def latest_plan_clarify_question(db, account_id, member_id, conversation_id):
+    """If the previous assistant turn asked a plan safety clarification, return the original user prompt."""
+    if conversation_id is None:
+        return None
+    rows = assistant_history(db, account_id, member_id, limit=6, conversation_id=conversation_id)
+    if not rows or rows[-1].role != 'assistant' or rows[-1].mode != 'plan_clarify':
+        return None
+    for row in reversed(rows[:-1]):
+        if row.role == 'user' and (row.content or '').strip():
+            return row.content.strip()
+    return None
+
+
+def handle_chat_plan_turn(db, account, member, conversation, question, routing_question, body, *,
+                          sent_at, stream_sender, base_draft=None, clarify_origin=None, cancel_only=False):
+    """Generate, modify, clarify, or cancel a personalized health plan draft directly inside chat."""
+    if cancel_only:
+        return save_conversation_action(db, account, member, conversation, question, 'plan_cancelled',
+                                        sent_at=sent_at, stream_sender=stream_sender)
+    try:
+        wizard_access(db, account, member.id)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        return save_conversation_action(db, account, member, conversation, question, 'plan_unavailable',
+                                        sent_at=sent_at, stream_sender=stream_sender)
+    merged_question = f'{clarify_origin}；{routing_question}' if clarify_origin else routing_question
+    use_model = bool(body.model_destination and not requests_local_only(question))
+    destination = body.model_destination or '' if use_model else ''
+    use_context = bool(body.include_health_context) if use_model else True
+    use_archive = bool(body.include_report_history) if use_model else False
+    req, title_override = infer_chat_plan_request(
+        merged_question,
+        request_key='chat_' + secrets.token_hex(12),
+        use_model=use_model,
+        destination=destination,
+        use_context=use_context,
+        use_archive=use_archive,
+        use_existing=True,
+        base_request=base_draft[1] if base_draft else None,
+    )
+    if base_draft is None and clarify_origin is None:
+        facts = health_fact_payload(db, member) if use_context else []
+        has_barrier = any(row.get('effective_state') == 'confirmed' and row.get('kind') == 'habit'
+                          and row.get('record_type') == 'barrier' for row in facts)
+        if clarify_text := needs_plan_safety_clarification(merged_question, req, has_activity_barrier=has_barrier):
+            pair = [
+                AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                                 mode='plan_create', required_scope='supervise'),
+                AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=clarify_text,
+                                 mode='plan_clarify', required_scope='supervise'),
+            ]
+            db.add_all(pair)
+            db.flush()
+            attach_messages(db, conversation, pair, question)
+            db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+            db.commit()
+            return {'messages': [message_json(db, row) for row in pair]}
+    fallback_note = ''
+    try:
+        draft_data = generate_plan_wizard(member.id, req, db=db, account=account)
+    except HTTPException as exc:
+        if use_model and exc.status_code in (409, 502, 503):
+            local_req = req.model_copy(update={'use_model': False, 'destination': '',
+                                               'request_key': 'chat_' + secrets.token_hex(12)})
+            draft_data = generate_plan_wizard(member.id, local_req, db=db, account=account)
+            fallback_note = '（AI 草稿服务暂不可用，已按本地低风险规则生成草稿）'
+        elif exc.status_code == 422 and '近期已有相同任务' in str(exc.detail):
+            fallback_req = req.model_copy(update={'use_existing': False, 'request_key': 'chat_' + secrets.token_hex(12)})
+            draft_data = generate_plan_wizard(member.id, fallback_req, db=db, account=account)
+        else:
+            raise
+    if title_override and draft_data.get('tasks'):
+        draft_row = db.get(PlanWizardDraft, draft_data['id'])
+        if draft_row:
+            stored = json.loads(draft_row.result_json)
+            if stored.get('tasks'):
+                stored['tasks'][0]['title'] = title_override[:100]
+                draft_row.result_json = json.dumps(stored, ensure_ascii=False)
+                db.commit()
+                draft_data = wizard_json(draft_row, db)
+    tasks = draft_data.get('tasks') or []
+    task_titles = '、'.join(item.get('title', '') for item in tasks if item.get('title'))
+    fact_names = [item.get('name') for item in draft_data.get('structured_fact_sources') or [] if item.get('name')]
+    timing_info = draft_data.get('timing_constraints') or {}
+    parts = [f'已为你{"更新" if base_draft else "生成"}「{draft_data.get("goal", req.goal)}」计划草稿{fallback_note}：{task_titles or "日常计划"}。']
+    details = []
+    if timing_info.get('weekly_days'):
+        details.append(f'每周 {timing_info["weekly_days"]} 次')
+    if timing_info.get('daily_minutes'):
+        details.append(f'每次约 {timing_info["daily_minutes"]} 分钟')
+    if fact_names:
+        details.append('已结合档案限制：' + '、'.join(fact_names))
+    if details:
+        parts.append('本次草稿已自动整理：' + '，'.join(details) + '。')
+    parts.append('请在下方直接核对、修改或确认；也可以继续发消息微调（如“改成每周两次、每次15分钟”）。未经你确认不会生效。')
+    answer = '\n\n'.join(parts)
+    if stream_sender is not None:
+        anyio.from_thread.check_cancelled()
+    pair = [
+        AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                         mode='plan_create', required_scope='supervise'),
+        AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=answer,
+                         mode='plan_create', required_scope='supervise'),
+    ]
+    db.add_all(pair)
+    db.flush()
+    db.add(MessageKnowledge(message_id=pair[1].id, sources=json.dumps(
+        {'plan_draft_id': draft_data['id']}, ensure_ascii=False)))
+    attach_messages(db, conversation, pair, question)
+    db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+    db.commit()
+    return {'messages': [message_json(db, row) for row in pair]}
+
+
+def active_conversation_confirmed_plan(db, account_id, member_id, conversation_id):
+    """Find the most recently confirmed or adjusted non-archived Plan bound to this conversation."""
+    if conversation_id is None:
+        return None
+    rows = assistant_history(db, account_id, member_id, limit=14, conversation_id=conversation_id)
+    for row in reversed(rows):
+        if row.role != 'assistant':
+            continue
+        knowledge_row = db.get(MessageKnowledge, row.id)
+        if not knowledge_row:
+            continue
+        saved = json.loads(knowledge_row.sources)
+        if not isinstance(saved, dict):
+            continue
+        if change := saved.get('plan_change_draft'):
+            plan = db.get(Plan, change.get('plan_id'))
+            if plan and plan.member_id == member_id and not plan.archived_at:
+                return plan
+        if saved.get('plan_draft_id'):
+            draft_row = db.get(PlanWizardDraft, saved['plan_draft_id'])
+            if draft_row and draft_row.member_id == member_id and draft_row.confirmed_at and draft_row.plan_ids:
+                for pid in json.loads(draft_row.plan_ids):
+                    plan = db.get(Plan, pid)
+                    if plan and plan.member_id == member_id and not plan.archived_at:
+                        return plan
+    return None
+
+
+def latest_plan_disambiguation(db, account_id, member_id, conversation_id):
+    """If the previous turn asked the user to choose among multiple candidate plans, return saved disambiguation state."""
+    if conversation_id is None:
+        return None
+    rows = assistant_history(db, account_id, member_id, limit=4, conversation_id=conversation_id)
+    if not rows or rows[-1].role != 'assistant' or rows[-1].mode != 'plan_disambiguate':
+        return None
+    knowledge_row = db.get(MessageKnowledge, rows[-1].id)
+    if not knowledge_row:
+        return None
+    saved = json.loads(knowledge_row.sources)
+    return saved.get('plan_disambiguate') if isinstance(saved, dict) else None
+
+
+def _resolve_disambiguated_plan(db, member_id, candidates, reply_text):
+    text = (reply_text or '').strip()
+    idx_match = re.search(r'(?:第\s*)?([1-9]|[一二三四五])', text)
+    if idx_match:
+        val = idx_match.group(1)
+        idx = int(val) - 1 if val.isdigit() else '一二三四五'.find(val)
+        if 0 <= idx < len(candidates):
+            return candidates[idx]
+    for plan in candidates:
+        if plan.title and plan.title in text:
+            return plan
+    for plan in candidates:
+        if plan.kind and plan.kind in text:
+            return plan
+    return None
+
+
+def handle_active_plan_management(db, account, member, conversation, question, routing_question, *,
+                                  sent_at, stream_sender, bound_plan=None, action=None, disambig=None):
+    """Generate a before/after change draft for an existing confirmed Plan (in-place, never delete/recreate)."""
+    try:
+        wizard_access(db, account, member.id)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        return save_conversation_action(db, account, member, conversation, question, 'plan_unavailable',
+                                        sent_at=sent_at, stream_sender=stream_sender)
+    today = weekly_today()
+    today_str = str(today)
+    target_plan = None
+    effective_question = routing_question
+    if disambig:
+        candidates = [row for pid in disambig.get('candidate_plan_ids', [])
+                      if (row := db.get(Plan, pid)) and row.member_id == member.id and not row.archived_at]
+        target_plan = _resolve_disambiguated_plan(db, member.id, candidates, routing_question)
+        if target_plan is None:
+            return None
+        action = disambig.get('action') or 'edit'
+        effective_question = disambig.get('original_question') or routing_question
+    else:
+        all_plans = list(db.scalars(select(Plan).where(
+            Plan.member_id == member.id, Plan.archived_at.is_(None)).order_by(Plan.id.desc()).limit(30)))
+        eligible = []
+        for row in all_plans:
+            st = plan_status(serialize(row), today_str)
+            if action == 'resume':
+                if st in ('paused', 'upcoming'):
+                    eligible.append(row)
+            elif st in ('active', 'upcoming', 'paused'):
+                eligible.append(row)
+        # Filter by explicit kind or title keyword if mentioned in the user's message
+        mentioned_kinds = [k for k in ('运动', '饮食', '作息', '健康记录') if k in routing_question]
+        if '锻炼' in routing_question or '健身' in routing_question:
+            mentioned_kinds.append('运动')
+        if '睡眠' in routing_question:
+            mentioned_kinds.append('作息')
+        matched = [row for row in eligible if (row.title and row.title in routing_question)]
+        if not matched and mentioned_kinds:
+            matched = [row for row in eligible if row.kind in mentioned_kinds]
+        if bound_plan and bound_plan in eligible and (not matched or bound_plan in matched):
+            target_plan = bound_plan
+        elif len(matched) == 1:
+            target_plan = matched[0]
+        elif len(matched) > 1 or (not matched and len(eligible) > 1):
+            pool = (matched or eligible)[:5]
+            status_labels = {'active': '进行中', 'upcoming': '未开始', 'paused': '已暂停'}
+            lines = [f'{i + 1}. {row.title}（{row.kind} · {status_labels.get(plan_status(serialize(row), today_str), "")}）'
+                     for i, row in enumerate(pool)]
+            answer = '当前有多个可调整的计划，请告诉我你要调整哪一个（回复编号或名称即可）：\n\n' + '\n'.join(lines)
+            pair = [
+                AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                                 mode='plan_change_draft', required_scope='supervise'),
+                AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=answer,
+                                 mode='plan_disambiguate', required_scope='supervise'),
+            ]
+            db.add_all(pair)
+            db.flush()
+            db.add(MessageKnowledge(message_id=pair[1].id, sources=json.dumps({
+                'plan_disambiguate': {
+                    'candidate_plan_ids': [row.id for row in pool],
+                    'action': action,
+                    'original_question': routing_question,
+                }
+            }, ensure_ascii=False)))
+            attach_messages(db, conversation, pair, question)
+            db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+            db.commit()
+            return {'messages': [message_json(db, row) for row in pair]}
+        elif len(eligible) == 1:
+            target_plan = eligible[0]
+        else:
+            answer = '当前档案下没有符合该操作的生效或暂停计划。如需新建生活计划，直接告诉我你的目标和限制即可。'
+            pair = [
+                AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                                 mode='plan_change_draft', required_scope='supervise'),
+                AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=answer,
+                                 mode='plan_change_draft', required_scope='supervise'),
+            ]
+            db.add_all(pair)
+            db.flush()
+            attach_messages(db, conversation, pair, question)
+            db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+            db.commit()
+            return {'messages': [message_json(db, row) for row in pair]}
+
+    plan_dict = serialize(target_plan)
+    current_status = plan_status(plan_dict, today_str)
+    logged_days = list(db.scalars(select(Checkin.day).where(Checkin.plan_id == target_plan.id)))
+    proposal, err_msg = build_plan_change_proposal(
+        plan_dict, action, effective_question, today=today, current_status=current_status, logged_days=logged_days)
+    if err_msg:
+        pair = [
+            AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                             mode='plan_change_draft', required_scope='supervise'),
+            AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=err_msg,
+                             mode='plan_change_draft', required_scope='supervise'),
+        ]
+        db.add_all(pair)
+        db.flush()
+        attach_messages(db, conversation, pair, question)
+        db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+        db.commit()
+        return {'messages': [message_json(db, row) for row in pair]}
+
+    action_titles = {'edit': '修改', 'pause': '暂停', 'resume': '恢复', 'end': '终止'}
+    diff_summary = '；'.join(f'{c["label"]}：{c["before"]} → {c["after"]}' for c in proposal['changes'])
+    answer = (
+        f'已为计划「{target_plan.title}」生成{action_titles.get(action, "调整")}变更草稿：'
+        f'{diff_summary or "请查看下方提示"}。\n\n'
+        '本次调整会在原计划上直接更新，保留已有健康限制、历史打卡记录、来源及周复盘关联。请在下方确认后生效。'
+    )
+    if stream_sender is not None:
+        anyio.from_thread.check_cancelled()
+    pair = [
+        AssistantMessage(member_id=member.id, account_id=account.id, role='user', content=question,
+                         mode='plan_change_draft', required_scope='supervise'),
+        AssistantMessage(member_id=member.id, account_id=account.id, role='assistant', content=answer,
+                         mode='plan_change_draft', required_scope='supervise'),
+    ]
+    db.add_all(pair)
+    db.flush()
+    db.add(MessageKnowledge(message_id=pair[1].id, sources=json.dumps(
+        {'plan_change_draft': proposal}, ensure_ascii=False)))
+    attach_messages(db, conversation, pair, question)
+    db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
+    db.commit()
+    return {'messages': [message_json(db, row) for row in pair]}
+
+
 def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     sent_at = message_time()
     member = access(db, account, member_id)
@@ -5250,6 +5599,36 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     if not (explicit_ids or proposal or family_readback or is_memory_query(question)):
         action = conversation_action(routing_question, family_statement=family_statement,
                                      family_reference=memory_foundation.has_family_subject(routing_question))
+        active_draft = (active_conversation_plan_draft(db, account.id, member_id, conversation.id)
+                        if conversation and not pasted_report_evidence(question) else None)
+        draft_mod = is_plan_draft_modification(routing_question) if active_draft else None
+        clarify_origin = (latest_plan_clarify_question(db, account.id, member_id, conversation.id)
+                          if conversation and not active_draft and not action and not pasted_report_evidence(question) else None)
+        if draft_mod == 'cancel':
+            return handle_chat_plan_turn(db, account, member, conversation, question, routing_question, body,
+                                         sent_at=sent_at, stream_sender=stream_sender, base_draft=active_draft, cancel_only=True)
+        if draft_mod == 'confirm_hint':
+            return save_conversation_action(db, account, member, conversation, question, 'plan_confirm_hint',
+                                            sent_at=sent_at, stream_sender=stream_sender)
+        if action == 'plan_create' or draft_mod == 'modify' or clarify_origin:
+            return handle_chat_plan_turn(db, account, member, conversation, question, routing_question, body,
+                                         sent_at=sent_at, stream_sender=stream_sender,
+                                         base_draft=active_draft if draft_mod == 'modify' else None,
+                                         clarify_origin=clarify_origin)
+        if not active_draft and not pasted_report_evidence(question):
+            disambig = latest_plan_disambiguation(db, account.id, member_id, conversation.id) if conversation else None
+            if disambig:
+                resolved = handle_active_plan_management(
+                    db, account, member, conversation, question, routing_question,
+                    sent_at=sent_at, stream_sender=stream_sender, disambig=disambig)
+                if resolved is not None:
+                    return resolved
+            bound_plan = (active_conversation_confirmed_plan(db, account.id, member_id, conversation.id)
+                          if conversation else None)
+            if active_action := classify_active_plan_action(routing_question, has_bound_plan=bool(bound_plan)):
+                return handle_active_plan_management(
+                    db, account, member, conversation, question, routing_question,
+                    sent_at=sent_at, stream_sender=stream_sender, bound_plan=bound_plan, action=active_action)
         if action and (action != 'health_statement' or not family_statement) and not pasted_report_evidence(question):
             return save_conversation_action(db, account, member, conversation, question, action,
                                             sent_at=sent_at, stream_sender=stream_sender)
@@ -7305,7 +7684,7 @@ def generate_plan_wizard(member_id: int, body: WizardRequest, db=Depends(databas
         destination_token = report_model_destination.set(body.destination)
         try:
             guard()
-            plan_prompt = ('为日常生活计划选择候选任务。仅输出 JSON，例如 '
+            plan_prompt = ('为日常生活计划选择候选任务。严格仅输出一个 JSON 对象，不要包含任何额外说明文字或 Markdown 围栏，例如 '
                 '{"tasks":[{"id":"候选ID","days":7,"sessions":3,"focus":"routine"}]}。'
                 '选择 1 到 4 个候选，每项安排 1 到 7 天，sessions 不超过 days。'
                 'focus 可为 routine（习惯）、goal（已记录目标）、feedback（执行反馈）、measurement（核对测量）。'

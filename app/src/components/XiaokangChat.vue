@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import AgentInbox from './AgentInbox.vue'
+import ChatPlanChange, { type PlanChangeDraft } from './ChatPlanChange.vue'
+import ChatPlanDraft from './ChatPlanDraft.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import HealthFacts from './HealthFacts.vue'
 import MarkdownMessage from './MarkdownMessage.vue'
@@ -38,7 +40,7 @@ type InvestigationTask = {
 }
 type FactSource = { id: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string; conversation_id?: number; message_id?: number }
 type MeasurementSource = { record_id: number; report_id: number | null; name: string; value: number; unit: string; date: string; condition: string; evidence_type: string }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; local_only?: boolean; suggest_memory_save?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; plan_draft?: any; plan_change_draft?: PlanChangeDraft; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; local_only?: boolean; suggest_memory_save?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
 const comparisonToolNames: Record<string, string> = {
   load_skill: '加载比较技能', read_selected_reports: '查看所选报告',
   compare_measurements: '对照指标', search_guidelines: '检索已审指南', read_knowledge_source: '核对指南原文与表格', unknown: '未知工具',
@@ -92,6 +94,7 @@ const emit = defineEmits<{
   sourceOpened: []
   openFact: [id?: number]
   startPlan: [text: string, localOnly: boolean, messageId: number]
+  planCreated: []
 }>()
 const messages = ref<Message[]>([])
 function reportFailure(message: Message) {
@@ -801,6 +804,27 @@ function submitPrompt(question = input.value) {
   const clinicalMemoryQuestion = /风险|影响|原因|一起(?:用|吃)|相互作用|怎么(?:用|吃|治|预防)|是否需要|怎么理解|说明什么/.test(text)
   const memoryTask = /^(?:小康[，,、：:\s]*)?(?:请)?(?:帮我记住|记住|帮我记一下)/.test(text)
     || (!clinicalMemoryQuestion && !text.includes('用药计划') && /记住了什么|记得什么|健康记忆|对话记忆|我的过敏|我对什么过敏|我有哪些过敏|我的用药|我的家族病史/.test(text))
+  const planCreatePrompt = !/(?:不用|无需|不要|别|不想|暂不|先不|不必|不需要|已有|现有|已确认|查看|查一下|列出)/.test(text)
+    && !text.includes('用药')
+    && /(?:运动|锻炼|活动|饮食|吃饭|作息|睡眠|生活|健康|走路|散步|跑步|健身)/.test(text)
+    && /(?:制定|制订|拟定|规划|设计|生成|安排|来一份|出一个|给我一个).{0,18}(?:计划|方案|安排|日程|表)/.test(text)
+  const activeDraft = hasActiveUnconfirmedPlanDraft()
+  const unrelatedToPlan = /体检报告|检验报告|化验单|参考范围|参考区间|低密度脂蛋白|高密度脂蛋白|转氨酶|胆红素|糖化血红蛋白|高脂血症|糖尿病|脑梗|家族病史|用药记录|怎么上传/.test(text)
+  const planCancelPrompt = activeDraft && !unrelatedToPlan && /^(?:算了|不用了?|取消|不要|暂不创建|不建了|放弃)(?:这个|当前|这份)?(?:计划|草稿)?[。!！]?$/.test(text)
+  const planConfirmHint = activeDraft && !unrelatedToPlan && /^(?:确认|同意|好的|可以|就按这个|就这样)(?:创建|保存|生效)?(?:这个|这份|当前)?(?:计划|草稿)?(?:吧|了)?[。!！]?$/.test(text)
+  const planModifyPrompt = activeDraft && !unrelatedToPlan && !planCancelPrompt && !planConfirmHint && /(?:改成|改为|调整|换成|修改|延长|缩短|增加|减少|去掉|取消周|周末不做|工作日做|标题改成|名字改成|名称改成|保持不变|其他.{0,6}不变|(?:每周|一周)\s*(?:\d+|[一二两三四五六七])\s*(?:次|天|回)|(?:每次|单次|每天)\s*(?:\d+|[一二两三四五六七八九十]+)\s*分钟|(?:我想要|我要|给我|换成|不要|不是).{0,16}(?:运动|锻炼|活动|饮食|作息|安排|方案|计划|记录|拉伸|步行|温和|轻松))/.test(text)
+  const planClarifyReply = messages.value.at(-1)?.mode === 'plan_clarify'
+  const planDisambigReply = messages.value.at(-1)?.mode === 'plan_disambiguate'
+  const medicalDecisionGuard = /用药|服药|吃药|停药|减药|加药|换药|处方|剂量|他汀|降压药|降糖药|胰岛素|诊断|确诊|手术|化验单|体检报告|参考范围|低密度脂蛋白|转氨酶|胆红素|高脂血症|糖尿病/.test(text)
+  const hasBoundConfirmedPlan = !activeDraft && hasBoundConfirmedPlanInChat()
+  const activePlanLifecycle = !planCreatePrompt && !activeDraft && !medicalDecisionGuard && !unrelatedToPlan && (
+    (hasBoundConfirmedPlan || /(?:这个|当前|刚才的|我的|已有|生效的|运动|锻炼|饮食|作息|睡眠|生活|健康|记录).{0,6}(?:计划|安排|任务|方案)/.test(text))
+    && /(?:暂停|先停|休息几天|恢复|取消暂停|重新开始|终止|结束|停止|不再执行|改成|改为|调整|换成|修改|延长|缩短|增加|减少|取消提醒|不要提醒|(?:每周|一周)\s*(?:\d+|[一二两三四五六七])\s*(?:次|天|回)|(?:每次|单次|每天)\s*(?:\d+|[一二两三四五六七八九十]+)\s*分钟|\d{1,2}\s*[:：点时])/.test(text)
+  )
+  if (planCancelPrompt || planConfirmHint || planDisambigReply || activePlanLifecycle) return send(text, [])
+  if (planCreatePrompt || planModifyPrompt || planClarifyReply) {
+    return requestReportAnalysis(text, [], true, { includeHistory: true, includeHealthContext: true })
+  }
   if (memoryTask || (count && Math.min(count, 6) !== ids.length) || ((reportQuestion || shortAnalysis) && !ids.length)) {
     return send(text, [])
   }
@@ -868,6 +892,63 @@ const memorySaving = ref(false)
 const inlineExtractionMessageId = ref<number>()
 const inlineCandidatesRevision = ref(0)
 const dismissedMemoryHints = ref<Record<number, boolean>>({})
+const inlinePlanDraft = ref<Record<number, { text: string; localOnly: boolean; sourceMessageId?: number }>>({})
+const dismissedPlanDrafts = ref<Record<number, boolean>>({})
+function openInlinePlanDraft(anchorId: number, text: string, localOnly: boolean, sourceMessageId?: number) {
+  dismissedPlanDrafts.value[anchorId] = false
+  inlinePlanDraft.value[anchorId] = { text, localOnly, sourceMessageId }
+}
+function dismissInlinePlanDraft(anchorId: number) {
+  dismissedPlanDrafts.value[anchorId] = true
+  delete inlinePlanDraft.value[anchorId]
+}
+function latestPlanDraftMessageId() {
+  for (const row of [...messages.value].reverse()) {
+    if (row.role === 'assistant' && row.mode === 'plan_cancelled') return null
+    if (row.role === 'assistant' && row.plan_draft) return row.id
+  }
+  return null
+}
+function hasActiveUnconfirmedPlanDraft() {
+  const latestId = latestPlanDraftMessageId()
+  if (latestId === null) return false
+  const row = messages.value.find(item => item.id === latestId)
+  return !!row?.plan_draft && row.plan_draft.state === 'draft' && !dismissedPlanDrafts.value[latestId]
+}
+function hasBoundConfirmedPlanInChat() {
+  for (const row of [...messages.value].reverse()) {
+    if (row.role !== 'assistant') continue
+    if (row.plan_change_draft) return true
+    if (row.plan_draft && row.plan_draft.state === 'confirmed') return true
+  }
+  return false
+}
+function isSupersededPlanChange(message: Message) {
+  if (!message.plan_change_draft || message.plan_change_draft.state !== 'pending') return false
+  for (const row of [...messages.value].reverse()) {
+    if (row.role === 'assistant' && row.plan_change_draft) return row.id !== message.id
+  }
+  return false
+}
+function isSupersededPlanDraft(message: Message) {
+  if (!message.plan_draft || message.plan_draft.state === 'confirmed') return false
+  const latestId = latestPlanDraftMessageId()
+  return latestId !== null && latestId !== message.id
+}
+function planDraftContextFor(message: Message) {
+  if (message.role === 'assistant' && message.plan_draft && !dismissedPlanDrafts.value[message.id]) {
+    const idx = messages.value.findIndex(row => row.id === message.id)
+    const userMsg = idx > 0 ? messages.value.slice(0, idx).reverse().find(row => row.role === 'user') : undefined
+    return {
+      text: userMsg?.content || message.plan_draft.goal || '',
+      localOnly: !!userMsg?.local_only,
+      sourceMessageId: userMsg?.id,
+      initialDraft: message.plan_draft,
+    }
+  }
+  if (inlinePlanDraft.value[message.id]) return { ...inlinePlanDraft.value[message.id]!, initialDraft: null }
+  return null
+}
 function openInlineExtraction(messageId: number) {
   inlineExtractionMessageId.value = messageId
 }
@@ -1278,7 +1359,11 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
     draftReply.value = ''
     const savedQuestion = saved.find(message => message.role === 'user')
     if (answer?.mode === 'plan_create' && savedQuestion && props.canWrite && props.canSupervise) {
-      emit('startPlan', content, !!savedQuestion.local_only, savedQuestion.id)
+      if (!answer.plan_draft) {
+        openInlinePlanDraft(answer.id, content, !!savedQuestion.local_only, savedQuestion.id)
+      }
+      void refreshChats().catch(() => { /* The reply is already saved. */ })
+      await scrollToReply(answer.id)
       return true
     }
     const selection = saved.find(message => message.mode === 'report_selection')
@@ -1769,7 +1854,7 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
             <button v-else-if="message.local_only || memberRelation !== '本人'" type="button" class="text-link"
               :disabled="sending" @click="emit('navigate', '健康档案')">前往档案手动登记</button>
             <button v-if="canSupervise && !message.memory_proposal" type="button" class="text-link"
-              :disabled="sending" @click="emit('startPlan', message.content, !!message.local_only, message.id)">用这条需求制定计划</button>
+              :disabled="sending" @click="openInlinePlanDraft(message.id, message.content, !!message.local_only, message.id)">用这条需求制定计划</button>
             <button v-if="message.mode === 'health_correction'" type="button" class="text-link"
               :disabled="sending" @click="emit('navigate', '健康档案')">查看并更正已有记录</button>
           </div>
@@ -1790,6 +1875,31 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
               @open-fact="emit('openFact', $event)"
               @open-chat="jumpToConversationMessage" />
           </div>
+          <ChatPlanDraft v-if="canWrite && canSupervise && planDraftContextFor(message)"
+            :key="'inline-plan-' + message.id + '-' + (planDraftContextFor(message)!.initialDraft?.id || 0)"
+            :member-id="memberId"
+            :member-name="memberName"
+            :prompt-text="planDraftContextFor(message)!.text"
+            :source-message-id="planDraftContextFor(message)!.sourceMessageId"
+            :local-only="planDraftContextFor(message)!.localOnly"
+            :model-destination="modelDestination"
+            :reply-mode="replyMode"
+            :initial-draft="planDraftContextFor(message)!.initialDraft"
+            :superseded="isSupersededPlanDraft(message)"
+            :request="request"
+            @open-wizard="emit('startPlan', planDraftContextFor(message)!.text, planDraftContextFor(message)!.localOnly, planDraftContextFor(message)!.sourceMessageId || 0)"
+            @open-plans="emit('navigate', '生活计划')"
+            @confirmed="emit('planCreated'); void loadHistory()"
+            @dismiss="dismissInlinePlanDraft(message.id)" />
+          <ChatPlanChange v-if="canWrite && canSupervise && message.plan_change_draft"
+            :key="'inline-plan-change-' + message.id + '-' + message.plan_change_draft.base_revision"
+            :member-id="memberId"
+            :member-name="memberName"
+            :change-draft="message.plan_change_draft"
+            :superseded="isSupersededPlanChange(message)"
+            :request="request"
+            @applied="emit('planCreated'); void loadHistory()"
+            @open-plans="emit('navigate', '生活计划')" />
           <div class="chat-message-meta"><small v-if="message.mode && !isReportUpload(message) && !message.auto_analysis && !['report_selection', 'report_pending'].includes(message.mode)" class="answer-mode">{{ answerModeLabel(message) }}</small><time v-if="message.clock" :datetime="message.created_at || undefined" :title="message.fullTime">{{ message.clock }}</time><button v-if="message.role === 'assistant' && message.content.trim()" type="button" class="message-copy-button" :aria-label="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制小康回复' : '复制小康回复'" :title="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制' : '复制'" @click="copyAssistantMessage(message)"><Check v-if="copyState?.messageId === message.id && copyState.status === 'copied'" :size="14" /><Copy v-else :size="14" />{{ copyState?.messageId === message.id ? (copyState.status === 'copied' ? '已复制' : '复制失败') : '复制' }}</button></div>
         </article>
         </template>

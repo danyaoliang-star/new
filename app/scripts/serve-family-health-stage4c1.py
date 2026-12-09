@@ -270,6 +270,13 @@ def main():
         def trace_counts():
             return dict(counts)
 
+        @app.middleware('http')
+        async def no_store_html(request, call_next):
+            response = await call_next(request)
+            if request.url.path in ('/', '/index.html'):
+                response.headers['Cache-Control'] = 'no-store'
+            return response
+
         app.mount('/', StaticFiles(directory=dist, html=True), name='frontend')
         try:
             uvicorn.run(app, host='127.0.0.1', port=args.port, access_log=False)

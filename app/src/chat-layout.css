@@ -144,3 +144,208 @@
 .chat-report-card-actions button { min-height:36px; padding:6px 12px; font-size:13px; }
 .chat-upload-ocr-opt { display:grid; gap:6px; margin-top:4px; text-align:left; font-size:13px; }
 .chat-upload-ocr-opt label { display:flex; align-items:center; gap:7px; color:#2f2a57; }
+
+/* Stage 4C.3: In-chat personalized plan draft card */
+.chat-plan-draft {
+  margin-top: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border, #dbe3f0);
+  background: var(--surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-plan-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-plan-draft-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+.chat-plan-summary,
+.chat-plan-meta {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted, #5c6b80);
+}
+.chat-plan-quick-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.chat-plan-quick-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted, #5c6b80);
+}
+.chat-plan-auth-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.chat-plan-auth-checks label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+.chat-plan-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.chat-plan-fact-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #edf4ff;
+  color: #1d4ed8;
+  font-weight: 500;
+}
+.chat-plan-warnings {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #9a5b00;
+}
+.chat-plan-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-plan-task {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-plan-task.unchecked {
+  opacity: 0.55;
+}
+.chat-plan-task-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-plan-task-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.chat-plan-kind {
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #e0edff;
+  color: #1e40af;
+}
+.chat-plan-title-input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.chat-plan-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.chat-plan-dates label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-plan-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.weekday-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  cursor: pointer;
+}
+.weekday-pill.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+.chat-plan-note-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted, #5c6b80);
+}
+.chat-plan-basis {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+.chat-plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.chat-plan-confirmed p,
+.chat-plan-rejected p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-plan-diff-list {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.chat-plan-diff-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.diff-label {
+  color: var(--muted, #5c6b80);
+}
+.diff-before {
+  color: #64748b;
+  text-decoration: line-through;
+}
+.diff-arrow {
+  color: #2563eb;
+  font-weight: 600;
+}
+.diff-after {
+  color: #1e3a8a;
+}
