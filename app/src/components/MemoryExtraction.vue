@@ -121,30 +121,40 @@ onBeforeUnmount(() => controller.abort())
 
 <template>
   <section v-if="settings?.owner || error" class="memory-card extraction-card" aria-label="从对话提取记忆">
-    <header><h2>从对话提取记忆 · Gemini</h2></header>
+    <header class="extraction-head">
+      <h2>从对话提取记忆</h2>
+      <button v-if="settings?.owner && settings.granted" class="text-link" type="button" :disabled="updating" @click="consent(false)">撤回外传同意</button>
+    </header>
     <template v-if="settings?.owner">
     <p v-if="!settings.self_profile">对话提取仅用于唯一标记为「本人」的档案。其他成员可在授权范围内手动填报。</p>
     <p v-else-if="!settings.configured">当前环境尚未配置 Gemini 记忆提取。可以继续在档案中手动记录与核对。</p>
     <template v-else>
-      <p>提取时只向 Gemini 发送你选中的一段原句，结果进入待确认列表。已发送内容由服务商按其条款处理，撤回同意会阻止后续发送。</p>
-      <p class="muted">{{ settings.model }} · {{ settings.destination }}</p>
+      <p class="extraction-summary">仅发送你选中的对话原句，提取结果需逐项确认后才写入档案。</p>
+      <details class="auth-details">
+        <summary>查看授权详情</summary>
+        <p>提取时只向 Gemini 发送你选中的一段原句，结果进入待确认列表。已发送内容由服务商按其条款处理，撤回同意会阻止后续发送。</p>
+        <p class="muted">模型与地址：{{ settings.model }} · {{ settings.destination }}</p>
+      </details>
     </template>
     <form v-if="settings.self_profile && settings.configured && !settings.active" @submit.prevent="consent(true)">
       <label class="memory-check"><input v-model="allow" type="checkbox" required>我同意向 Gemini 发送逐次选定的对话原句</label>
       <button class="secondary" :disabled="updating || !allow">保存外传同意</button>
     </form>
-    <button v-if="settings.granted" class="secondary" type="button" :disabled="updating" @click="consent(false)">撤回外传同意</button>
     <form v-if="settings.self_profile && settings.active" @submit.prevent="extract">
-      <button class="secondary" type="button" @click="loadMessages()">选择本人对话</button>
-      <label v-if="messages.length">对话来源<select v-model="selected" @change="selectMessage">
+      <div v-if="props.initialMessageId === undefined || !original" class="extraction-source-bar">
+        <button class="secondary" type="button" @click="loadMessages()">选择本人对话</button>
+      </div>
+      <label v-if="messages.length && (props.initialMessageId === undefined || messages.length > 1)">对话来源<select v-model="selected" @change="selectMessage">
         <option :value="undefined" disabled>请选择一条</option>
         <option v-for="message in messages" :key="message.id" :value="message.id">{{ message.excerpt.slice(0, 64) }}</option>
       </select></label>
       <template v-if="original">
-        <label>将发送的原句<textarea v-model="excerpt" rows="3" maxlength="500" @input="agree = false"></textarea></label>
-        <p class="muted">可以缩短到一句连续原文，请核对这段内容属于当前档案成员。</p>
+        <label>将发送的原句<textarea v-model="excerpt" rows="2" maxlength="500" @input="agree = false"></textarea></label>
         <label class="memory-check"><input v-model="agree" type="checkbox" required>本次发送这段原句</label>
-        <button class="primary" :disabled="busy || !agree || !excerpt.trim() || !original.excerpt.includes(excerpt.trim())">{{ busy ? '正在提取…' : '提取待确认记忆' }}</button>
+        <div class="extraction-actions">
+          <button class="primary" :disabled="busy || !agree || !excerpt.trim() || !original.excerpt.includes(excerpt.trim())">{{ busy ? '正在提取…' : '提取待确认记忆' }}</button>
+          <button v-if="props.initialMessageId !== undefined" class="text-link" type="button" @click="loadMessages()">切换其他对话</button>
+        </div>
       </template>
     </form>
     </template>
@@ -156,8 +166,11 @@ onBeforeUnmount(() => controller.abort())
 
 <style scoped>
 .extraction-card { display:grid; gap:10px; }
+.extraction-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .extraction-card h2,.extraction-card p { margin:0; overflow-wrap:anywhere; }
+.extraction-summary { font-size:13px; color:#4f4a6b; }
 .extraction-card form { display:grid; gap:8px; }
 .extraction-card button { width:fit-content; }
+.extraction-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .extraction-card :is(select,textarea) { width:100%; box-sizing:border-box; }
 </style>

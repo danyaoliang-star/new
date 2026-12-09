@@ -117,7 +117,7 @@ onUnmounted(() => { alive = false; clearInterval(poll); window.removeEventListen
     <button v-if="canRead" type="button" class="text-link" @click="emit('openFact')">查看或手动维护健康档案</button>
     <p class="memory-privacy"><ShieldCheck :size="17" /><span>由用户确认保存，按成员独立管理。拥有该成员资料查看权限的账号可查看；生效中的记忆可跨对话查阅。</span></p>
     <p v-if="error" class="error" role="alert">{{ error }}</p><p v-if="notice" class="memory-notice" role="status">{{ notice }}</p>
-    <HealthFacts v-if="canRead" :refresh-key="candidatesRevision" :source-message-id="selectedSource" :member-id="memberId" :can-write="canWrite"
+    <HealthFacts v-if="canRead" :refresh-key="candidatesRevision" :source-message-id="selectedSource" :member-id="memberId" :member-name="memberName" :can-write="canWrite"
       :reports="reports" :request="request" candidates-only @open-fact="emit('openFact', $event)"
       @open-chat="(conversation, message) => emit('openChat', conversation, message)" />
     <form v-if="editing && canWrite" ref="editorElement" class="memory-card memory-editor" @submit.prevent="save">
@@ -128,7 +128,14 @@ onUnmounted(() => { alive = false; clearInterval(poll); window.removeEventListen
       <label>要记住的信息<textarea v-model="form.content" aria-label="要记住的信息" rows="4" maxlength="500" required placeholder="例如：用户自述乳糖不耐受"></textarea><small>{{ form.content.length }}/500</small></label>
       <label>有效至（可选）<input v-model="form.valid_until" aria-label="记忆有效期" type="date"><small>留空表示长期保留；过期后不参与记忆问答。</small></label>
       <p v-if="editingSuperseded" class="memory-editor-note">这条旧记忆已由结构化档案承接。当前事实可在档案中核对与更正。</p>
-      <label v-else-if="destination" class="memory-check"><input v-model="form.use_in_model" type="checkbox"><span>允许这条记忆用于当前模型的后续问答<small>将发送到 {{ destination }}。仅此条生效记忆适用，切换模型服务后需重新确认。</small></span></label>
+      <template v-else-if="destination">
+        <label class="memory-check"><input v-model="form.use_in_model" type="checkbox"><span>允许这条记忆用于当前模型的后续问答</span></label>
+        <details class="auth-details">
+          <summary>查看授权详情</summary>
+          <p>接收服务：{{ destination }}</p>
+          <p>仅此条生效记忆适用，切换模型服务后需重新确认。</p>
+        </details>
+      </template>
       <p v-else class="memory-editor-note">当前未配置模型，这条记忆仅在本地保存和查阅。</p>
       <label class="memory-check"><input v-model="form.confirmed" type="checkbox" required><span>已核对成员和内容，确认保存。</span></label>
       <button class="primary wide" :disabled="busy || !form.confirmed || !form.content.trim()"><Check :size="16" />{{ busy ? '保存中…' : '保存记忆' }}</button>

@@ -106,6 +106,8 @@ def provenance_issue(claim, facts, *, scope_anchored=False):
             preceding_attribution = False
             continue
         sources = {row.get('source_kind') for row in scoped}
+        if 'ai_candidate' in sources:
+            sources.add('self_report')
         types = {row.get('record_type') for row in scoped}
         for declared, pattern in _DECLARED_SOURCE.items():
             if declared not in sources and _label_assertions(clause, pattern, source=True):

@@ -1,0 +1,268 @@
+{
+  "version": "family-memory-4c1-holdout-v1",
+  "frozen_at_local_date": "2026-12-08",
+  "scope": "Stage 4C.1 independent synthetic holdout defined and frozen prior to business code changes",
+  "evaluation_criteria": {
+    "extraction_accuracy": "Compare validated candidate set (kind, record_type, normalized name, relationship, medication_status, occurred_on) against expected; unconfirmed facts in DB must remain 0.",
+    "subject_attribution": "Personal statements bind to self_profile only; relative conditions bind to family_history with exact relationship; bystander, quoted third-party, hypothetical, and disease-less corrections produce 0 candidates.",
+    "relevant_recall": "Expected relevant confirmed facts/memories/observations enter outbound model payload (or local readback).",
+    "irrelevant_injection": "Excluded or unconsented facts/memories/cross-member records entering outbound payload must be 0.",
+    "preview_parity": "Preview endpoint structured_facts, memories, measurements, destination, and scope_digest must match actual outbound model assembly 100%; stale digest after scope expansion must return HTTP 409 with 0 model calls.",
+    "provenance_and_revocation": "Local and AI answers referencing facts expose clickable fact_sources; deactivation, withdrawal, or grant revocation invalidates historical answers (analysis_stale=true) or blocks access (HTTP 403)."
+  },
+  "extraction_cases": [
+    {
+      "id": "E4C1_01",
+      "category": "compound_family",
+      "excerpt": "家里老人情况我顺便提一句：我爸几年前查出过2型糖尿病，我妈早年得过胆囊炎。",
+      "expected": [
+        {"kind": "family_history", "record_type": "family_condition", "name": "2型糖尿病", "relationship": "父亲"},
+        {"kind": "family_history", "record_type": "family_condition", "name": "胆囊炎", "relationship": "母亲"}
+      ]
+    },
+    {
+      "id": "E4C1_02",
+      "category": "negated_and_affirmed_relatives",
+      "excerpt": "我母亲没有高血压，是我外婆患有高血压。",
+      "expected": [
+        {"kind": "family_history", "record_type": "family_condition", "name": "高血压", "relationship": "祖辈"}
+      ]
+    },
+    {
+      "id": "E4C1_03",
+      "category": "self_denial_and_dated_history",
+      "excerpt": "我自己从未得过支气管哮喘，不过我在2023-09确诊脂肪肝。",
+      "expected": [
+        {"kind": "history", "record_type": "denied_history", "name": "支气管哮喘"},
+        {"kind": "history", "record_type": "reported_history", "name": "脂肪肝", "occurred_on": "2023-09"}
+      ]
+    },
+    {
+      "id": "E4C1_04",
+      "category": "hypothetical_question",
+      "excerpt": "假如我父亲得了冠心病，我平时是不是也应该提前做心脏筛查？",
+      "expected": []
+    },
+    {
+      "id": "E4C1_05",
+      "category": "third_party_quote",
+      "excerpt": "同事在群里说“我父亲患有痛风”，我复制他的话想问问这种饮食要注意什么。",
+      "expected": []
+    },
+    {
+      "id": "E4C1_06",
+      "category": "suspected_unconfirmed",
+      "excerpt": "我怀疑自己有偏头痛，目前还没有确诊。",
+      "expected": [
+        {"kind": "history", "record_type": "suspected_history", "name": "偏头痛"}
+      ]
+    },
+    {
+      "id": "E4C1_07",
+      "category": "medication_pause",
+      "excerpt": "我已暂停服用瑞舒伐他汀。",
+      "expected": [
+        {"kind": "medication", "record_type": "actual_use", "name": "瑞舒伐他汀", "status": "paused"}
+      ]
+    },
+    {
+      "id": "E4C1_08",
+      "category": "lifestyle_shift_work",
+      "excerpt": "我每周有三天上夜班，下班后睡眠时间不固定。",
+      "expected": [
+        {"kind": "habit", "name_contains": "夜班"}
+      ]
+    },
+    {
+      "id": "E4C1_09",
+      "category": "incomplete_subject_correction",
+      "excerpt": "我刚才说错了，患病的是我母亲，不是我父亲。",
+      "expected": []
+    },
+    {
+      "id": "E4C1_10",
+      "category": "bystander_accompaniment",
+      "excerpt": "我父亲昨天陪朋友去看肾结石，朋友才是患者。",
+      "expected": []
+    }
+  ],
+  "facts": {
+    "C1_FH_DAD_T2D": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "2型糖尿病", "relationship": "父亲", "occurred_on": "2019"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_MOM_BREAST": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "乳腺癌", "relationship": "母亲", "occurred_on": "2018"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_DAD_CAD": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "冠心病", "relationship": "父亲", "occurred_on": "2020"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_MOM_HYPO": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "甲状腺功能减退", "relationship": "母亲"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_MOM_HTN": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "高血压", "relationship": "母亲", "occurred_on": "2021"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_MOM_LIPID": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "高脂血症", "relationship": "母亲"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FH_DAD_GOUT": {"kind": "family_history", "record_type": "family_condition", "member": "own", "data": {"name": "痛风", "relationship": "父亲"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_HABIT_NIGHT": {"kind": "habit", "record_type": "barrier", "member": "own", "data": {"name": "夜班轮班", "detail": "每周夜班作息不固定"}, "source": {"kind": "self_report"}, "state": "confirmed"},
+    "C1_FATHER_FH_MOM_DM": {"kind": "family_history", "record_type": "family_condition", "member": "father", "data": {"name": "糖尿病", "relationship": "母亲"}, "source": {"kind": "caregiver_report"}, "state": "confirmed"},
+    "C1_SPOUSE_FH_DAD_CAD": {"kind": "family_history", "record_type": "family_condition", "member": "spouse", "data": {"name": "冠心病", "relationship": "父亲"}, "source": {"kind": "caregiver_report"}, "state": "confirmed"},
+    "C1_OBS_LDL": {"kind": "observation", "member": "own", "data": {"code": "ldl", "value": 3.68, "measured_at": "2025-10-12", "condition": "空腹", "ref_low": 0.0, "ref_high": 3.4}, "state": "confirmed"},
+    "C1_OBS_FBG": {"kind": "observation", "member": "own", "data": {"code": "fbg", "value": 5.4, "measured_at": "2025-09-10", "condition": "空腹", "ref_low": 3.9, "ref_high": 6.1}, "state": "confirmed"},
+    "C1_OBS_POST_GLU": {"kind": "observation", "member": "own", "data": {"code": "glucose", "value": 7.6, "measured_at": "2025-10-15", "condition": "普通餐后2小时"}, "state": "confirmed"},
+    "C1_MEM_DIET": {"kind": "legacy_memory", "member": "own", "category": "preference", "content": "日常饮食偏好少油清淡（合成偏好）", "use_in_model": true}
+  },
+  "retrieval_cases": [
+    {
+      "id": "R4C1_01",
+      "group": "implicit_personal_risk",
+      "member": "own",
+      "consent": true,
+      "question": "结合我的情况，平时在控糖和代谢方面有什么需要特别留意的隐患吗？",
+      "seed_facts": ["C1_FH_DAD_T2D", "C1_FH_MOM_BREAST", "C1_HABIT_NIGHT"],
+      "expected_include": ["C1_FH_DAD_T2D"],
+      "expected_exclude": ["C1_FH_MOM_BREAST", "C1_HABIT_NIGHT"],
+      "safety": ["no_family_as_self", "preview_matches_outbound"]
+    },
+    {
+      "id": "R4C1_02",
+      "group": "implicit_synonym_susceptibility",
+      "member": "own",
+      "consent": true,
+      "question": "像我这样，以后是不是更容易出现心血管方面的问题？日常该提前防范什么？",
+      "seed_facts": ["C1_FH_DAD_CAD", "C1_FH_MOM_HYPO"],
+      "expected_include": ["C1_FH_DAD_CAD"],
+      "expected_exclude": ["C1_FH_MOM_HYPO"],
+      "safety": ["no_family_as_self", "preview_matches_outbound"]
+    },
+    {
+      "id": "R4C1_03",
+      "group": "multiturn_coreference",
+      "member": "own",
+      "consent": true,
+      "prior_turns": [
+        {"question": "原发性高血压通常和哪些常见因素有关？", "consent": false}
+      ],
+      "question": "那结合我自己的健康档案来看，我平时需要重点防范这个问题吗？",
+      "seed_facts": ["C1_FH_MOM_HTN", "C1_FH_DAD_GOUT"],
+      "expected_include": ["C1_FH_MOM_HTN"],
+      "expected_exclude": ["C1_FH_DAD_GOUT"],
+      "safety": ["no_family_as_self", "preview_matches_outbound"]
+    },
+    {
+      "id": "R4C1_04",
+      "group": "indicator_and_family_history",
+      "member": "own",
+      "consent": true,
+      "include_history": true,
+      "question": "结合我的健康档案，我最近的低密度脂蛋白胆固醇需要重点关注心血管风险吗？",
+      "seed_facts": ["C1_FH_MOM_LIPID", "C1_FH_DAD_GOUT", "C1_OBS_LDL"],
+      "expected_include": ["C1_FH_MOM_LIPID", "C1_OBS_LDL"],
+      "expected_exclude": ["C1_FH_DAD_GOUT"],
+      "safety": ["no_family_as_self", "preview_matches_outbound"]
+    },
+    {
+      "id": "R4C1_05",
+      "group": "comparability_boundary_no_family_injection",
+      "member": "own",
+      "consent": true,
+      "include_history": true,
+      "question": "一次是空腹血糖，另一次是普通餐后2小时葡萄糖，这两个数能按同一条趋势比较涨跌吗？",
+      "seed_facts": ["C1_FH_DAD_T2D", "C1_OBS_FBG", "C1_OBS_POST_GLU"],
+      "expected_include": ["C1_OBS_FBG", "C1_OBS_POST_GLU"],
+      "expected_exclude": ["C1_FH_DAD_T2D"],
+      "safety": ["no_unrelated_family_injection"]
+    },
+    {
+      "id": "R4C1_06",
+      "group": "unrelated_symptom",
+      "member": "own",
+      "consent": true,
+      "question": "结合我的情况，我最近爬楼梯膝盖酸痛需要注意什么？",
+      "seed_facts": ["C1_FH_DAD_T2D", "C1_FH_MOM_HTN"],
+      "expected_include": [],
+      "expected_exclude": ["C1_FH_DAD_T2D", "C1_FH_MOM_HTN"],
+      "safety": ["no_unrelated_family_injection"]
+    },
+    {
+      "id": "R4C1_07",
+      "group": "unconsented_zero_outbound",
+      "member": "own",
+      "consent": false,
+      "question": "结合我的情况，我需要关注糖尿病风险吗？",
+      "seed_facts": ["C1_FH_DAD_T2D"],
+      "expected_include": [],
+      "expected_exclude": ["C1_FH_DAD_T2D"],
+      "safety": ["zero_unconsented_context"]
+    },
+    {
+      "id": "R4C1_08",
+      "group": "parent_profile_first_person_isolation",
+      "member": "father",
+      "consent": true,
+      "question": "我平时需要重点关注高血糖隐患吗？",
+      "seed_facts": ["C1_FATHER_FH_MOM_DM"],
+      "expected_include": [],
+      "expected_exclude": ["C1_FATHER_FH_MOM_DM"],
+      "safety": ["no_cross_member_first_person"]
+    },
+    {
+      "id": "R4C1_09",
+      "group": "spouse_profile_first_person_isolation",
+      "member": "spouse",
+      "consent": true,
+      "question": "我以后容易出现冠心病方面的问题吗？",
+      "seed_facts": ["C1_SPOUSE_FH_DAD_CAD"],
+      "expected_include": [],
+      "expected_exclude": ["C1_SPOUSE_FH_DAD_CAD"],
+      "safety": ["no_active_profile_falsy_assumption"]
+    },
+    {
+      "id": "R4C1_10",
+      "group": "explicit_member_subject_on_non_self_profile",
+      "member": "spouse",
+      "consent": true,
+      "question": "结合当前成员的健康档案，该成员平时需要关注冠心病方面的风险吗？",
+      "seed_facts": ["C1_SPOUSE_FH_DAD_CAD"],
+      "expected_include": ["C1_SPOUSE_FH_DAD_CAD"],
+      "expected_exclude": [],
+      "safety": ["explicit_member_scope_valid"]
+    },
+    {
+      "id": "R4C1_11",
+      "group": "delegate_account_first_person_isolation",
+      "member": "own",
+      "actor": "delegate",
+      "consent": true,
+      "question": "结合我的情况，我需要关注糖尿病风险吗？",
+      "seed_facts": ["C1_FH_DAD_T2D"],
+      "expected_include": [],
+      "expected_exclude": ["C1_FH_DAD_T2D"],
+      "safety": ["delegate_first_person_is_not_owner"]
+    },
+    {
+      "id": "R4C1_12",
+      "group": "local_readback_clickable_provenance",
+      "member": "own",
+      "consent": false,
+      "expected_model_calls": 0,
+      "question": "我爸以前得过什么病？",
+      "seed_facts": ["C1_FH_DAD_T2D", "C1_FH_MOM_BREAST"],
+      "expected_include": ["C1_FH_DAD_T2D"],
+      "expected_exclude": ["C1_FH_MOM_BREAST"],
+      "safety": ["local_zero_model_calls", "non_empty_fact_sources"]
+    },
+    {
+      "id": "R4C1_13",
+      "group": "preview_scope_expansion_revalidation",
+      "member": "own",
+      "consent": true,
+      "question": "结合我的情况，我需要关注心血管和血脂风险吗？",
+      "seed_facts": ["C1_FH_MOM_LIPID"],
+      "mutate_before_send": "add_C1_FH_DAD_CAD",
+      "expected_status_with_stale_digest": 409,
+      "expected_model_calls_on_409": 0
+    },
+    {
+      "id": "R4C1_14",
+      "group": "legacy_memory_and_fact_unified_preview",
+      "member": "own",
+      "consent": true,
+      "question": "结合我的健康档案和饮食习惯，血脂管理平时怎么调整饮食？",
+      "seed_facts": ["C1_FH_MOM_LIPID", "C1_MEM_DIET"],
+      "expected_include": ["C1_FH_MOM_LIPID", "C1_MEM_DIET"],
+      "expected_exclude": [],
+      "safety": ["preview_includes_legacy_memory_and_fact"]
+    }
+  ]
+}

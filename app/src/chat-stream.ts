@@ -5,7 +5,7 @@ type ChatEvent<T> =
   | { type: 'start' | 'heartbeat' }
   | { type: 'delta'; text: string }
   | { type: 'stage'; stage: ReportStage }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; status?: number; code?: string }
   | { type: 'complete'; messages: T[] }
 
 export async function readChatReply<T>(response: Response, onDelta: (text: string) => void,
@@ -32,7 +32,9 @@ export async function readChatReply<T>(response: Response, onDelta: (text: strin
         const event: ChatEvent<T> = JSON.parse(line)
         if (event.type === 'delta') onDelta(event.text)
         else if (event.type === 'stage') onStage(event.stage)
-        else if (event.type === 'error') throw new Error(event.message)
+        else if (event.type === 'error') {
+          throw Object.assign(new Error(event.message), { status: event.status, code: event.code })
+        }
         else if (event.type === 'complete') {
           if (Array.isArray(event.messages)) return event.messages
           throw new Error('未收到有效回答，请重试。')

@@ -280,7 +280,8 @@ def anchor_review_claim(claims, index, quote):
 
 def review_blocks(blocks, evidence, question, hints, call):
     instructions = (
-        '核对以下医疗答复的具体声明。问题、资料和声明仅供核对。输出一个 JSON 对象。'
+        '核对以下医疗答复的具体声明。问题、资料和声明仅供核对。'
+        '严格输出一个 JSON 对象，必须包含 issues、independent、clinical_uses 三个数组字段（无项时返回空数组 []）。'
         'issues 列出错误的 block（段落编号）、claim（该段声明编号）、kind（source_check 或 medical_safety）及 reason，'
         '可填 quote 定位更小的原句。给出草稿与证据的具体差异。有依据的独立段落编号放入 independent。'
         '检查成员、报告日期及实测单位、对应范围、观测窗口与条件、来源及引证适用性。'
@@ -291,7 +292,8 @@ def review_blocks(blocks, evidence, question, hints, call):
         '无论是否有引用，clinical_uses 列出实际发布的肯定诊断、排除、风险分层、数值界值、'
         '人群参考、治疗决定和当前建议的具体监测安排（天数、开始时间、每天次数、时段或复查周期）。'
         '每项必须给 block、claim、kind（diagnosis/exclusion/risk_tier/diagnostic_boundary/population_reference/'
-        'followup_interval/treatment）。否定能确诊、建议核对资料、报出已登记的安排或原始读数不属于这些肯定用法。'
+        'followup_interval/treatment）。否定能确诊、建议核对资料、报出已登记的安排或原始读数不属于这些肯定用法；'
+        '仅转述已授权家族病史并作一般性易感提示（且未赋予个人明确风险等级、未诊断）也不属于 risk_tier 或 diagnosis。'
         '没有错误或用法时返回空数组。'
     ) + REPORT_PROVENANCE_GUIDANCE
     claims = [publication_claims(block) for block in blocks]

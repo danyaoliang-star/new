@@ -1071,14 +1071,16 @@ def message_json(db, message):
                 # Saved citations are historical snapshots; toggling a source affects new answers only.
                 if saved.get('analysis_kind'):
                     result['analysis_kind'] = saved['analysis_kind']
+                deps = saved.get('dependencies') or {}
                 if saved.get('dependencies') and not analysis_dependencies_current(
                         db, db.get(Member, message.member_id), saved['dependencies']):
                     result['analysis_stale'] = True
-                if (metadata and saved.get('dependencies', {}).get('structured_facts')
+                if (metadata and any(deps.get(key) for key in ('structured_facts', 'family_facts', 'memories'))
                         and grant_changed_after(db, message.member_id, message.account_id, metadata.created_at, 'read')):
                     result['analysis_stale'] = True
                 if saved.get('fact_sources') and not result.get('analysis_stale'):
-                    result['fact_sources'] = saved['fact_sources']
+                    result['fact_sources'] = enrich_fact_sources_provenance(
+                        db, message.member_id, message.account_id, saved['fact_sources'])
                 if saved.get('measurement_sources') and not result.get('analysis_stale'):
                     result['measurement_sources'] = saved['measurement_sources']
                 if saved.get('report_details') and not result.get('analysis_stale'):
@@ -1127,6 +1129,16 @@ def message_json(db, message):
                 saved = db.scalar(select(HealthMemory).where(HealthMemory.member_id == message.member_id,
                     HealthMemory.fingerprint == memory_fingerprint(proposal['content'])))
             result['memory_proposal'] = {**proposal, 'saved': bool(saved), 'state': saved.state if saved else None}
+    if (message.role == 'user' and not result.get('memory_proposal') and not result.get('local_only')
+            and message.mode not in ('out_of_scope', 'local_privacy', 'plan_create', 'plan_lookup',
+                                     'plan_unavailable', 'report_upload', 'report_auto_upload',
+                                     'pasted_report', 'health_uncertainty')
+            and (message.mode in ('health_statement', 'health_correction')
+                 or memory_foundation.noteworthy_health_statement(message.content or ''))):
+        msg_member = db.get(Member, message.member_id)
+        msg_account = db.get(Account, message.account_id) if message.account_id else None
+        if msg_member is not None and is_verified_self_member(db, msg_member, msg_account):
+            result['suggest_memory_save'] = True
     attachment_ids = report_ids if message.mode in ('report_upload', 'report_auto_upload') else [metadata.report_id] if metadata and metadata.report_id and len(report_ids) == 1 else []
     for identifier in attachment_ids if message.role == 'user' else []:
         report = db.get(Report, identifier)
@@ -3474,6 +3486,7 @@ class AssistantInput(BaseModel):
     model_destination: str | None = Field(default=None, max_length=500)
     include_report_history: bool = False
     include_health_context: bool = False
+    confirmed_scope_digest: str | None = Field(default=None, max_length=128)
 
 
 def message_report_ids(db, message_id):
@@ -3673,7 +3686,8 @@ def model_request(model, base, system, history, question, *, report_analysis=Fal
                         "max_tokens": 2400 if report_analysis == 'review' else report_budget if report_analysis else 3000})
         if needs_reasoning:
             payload["reasoning_effort"] = "low"
-    if report_analysis in ('review', 'replace', 'judgment') and urlsplit(base).hostname in ('api.deepseek.com', 'api.openai.com'):
+    if report_analysis in ('review', 'replace', 'judgment') and urlsplit(base).hostname in (
+            'api.deepseek.com', 'api.openai.com', 'generativelanguage.googleapis.com'):
         payload["response_format"] = {"type": "json_object"}
     return payload
 
@@ -4977,7 +4991,24 @@ def grounded_chat_reply(question, history, evidence, *, stream_sender=None):
 @app.post("/api/v1/members/{member_id}/assistant/messages")
 def ask_assistant(member_id: int, body: AssistantInput, request: Request, db=Depends(database), account=Depends(current_account)):
     if CHAT_STREAM_TYPE in request.headers.get('accept', '').lower():
-        access(db, account, member_id)
+        member = access(db, account, member_id)
+        if body.model_destination and body.confirmed_scope_digest and not requests_local_only(body.content):
+            explicit_ids = list(dict.fromkeys(([body.report_id] if body.report_id is not None else []) + body.report_ids))
+            preview = build_outbound_chat_preview(db, account, member, memory_foundation.ContextInput(
+                query=body.content,
+                conversation_id=body.conversation_id,
+                report_ids=explicit_ids,
+                include_report_history=bool(body.include_report_history),
+                include_health_context=bool(body.include_health_context),
+                model_destination=body.model_destination,
+                outbound_preview=True,
+            ))
+            if preview.get('destination_mismatch') or not preview.get('configured'):
+                raise HTTPException(409, {'code': 'model_destination_changed',
+                                          'message': '模型服务配置已变化，请重新核对发送对象'})
+            if preview.get('scope_digest') != body.confirmed_scope_digest:
+                raise HTTPException(409, {'code': 'outbound_scope_changed',
+                                          'message': '待发送的健康资料范围、版本或接收服务已变化，请重新核对授权预览后再发送。'})
         account_id = account.id
 
         def work(stream_sender):
@@ -5085,11 +5116,23 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     upload_help = not explicit_ids and not memory_request and report_upload_help_intent(question)
     pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
     followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
+    continuation = bool(conversation and not memory_request and not upload_help and not pasted_report and re.search(
+        r'这|那|上面|刚才|还要|还需要|为什么会|怎么改善|像我(?:这样|这种)|对我(?:来说|而言)|(?:以后|将来|平时).{0,6}(?:容易|会不会)|第[一二三四五六七八九十\d]+项',
+        question))
+    previous = assistant_history(db, account.id, member_id, limit=4, conversation_id=conversation.id) if continuation else []
+    superseded_sources = superseded_memory_messages(db, member_id, {row.id for row in previous if row.role == 'user'},
+                                                   include_candidates=True)
+    previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
+                              and not row.mode and not row.content.startswith('上传报告')
+                              and not (body.model_destination and requests_local_only(row.content))][-2:]
+    previous_questions = [row.content[:400] for row in previous_user_messages]
     local_question = re.search(r'报告|化验单|检查单|体检|计划|打卡|这次|两次|最近|我的|我爸|爸爸|妈妈|我(?:的|测|查|血)|(?:第[一二三四五六七八九十\d]+|这|那|上面一?)项', question)
-    local_question = local_question or (body.include_health_context and memory_foundation.requests_personal_context(question))
+    local_question = local_question or (body.include_health_context
+                                        and memory_foundation.requests_personal_context(question, prior_questions=previous_questions))
     local_question = local_question or (body.include_report_history and historical_glucose_focus(question))
     knowledge_only = (knowledge.educational_question(question) or knowledge.medical_question(question)) and not explicit_ids and not local_question and not memory_request and not followup_intent and not upload_help
     memory_dependencies = {}
+    local_fact_sources = []
     if proposal:
         answer = '请核对这条信息属于当前成员，并在消息下方确认保存。确认前不会写入健康记忆，也不会发送给模型。' if not proposal['too_long'] else '这条信息超过 500 字，请缩短后重新发送，或在健康记忆页面分条保存。'
         if not can_write_memory(db, account, member_id):
@@ -5102,10 +5145,12 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     elif family_readback:
         facts = memory_foundation.recalled_family_facts(question, health_fact_payload(db, member), relatives)
         if facts:
-            entries = '\n'.join(f"· {row['subject_label']}：{row['data']['name']}（{family_fact_attribution(row['source'])}）"
-                                for row in facts)
+            entries = '\n'.join(
+                f"· {row['subject_label']}：{row['data']['name']}（{family_fact_attribution(row['source'])}） [FACT-{row['id']:03}]"
+                for row in facts)
             answer = '当前档案有以下已确认填报的家族病史：\n' + entries + '\n可就诊时作为家族史说明。'
             memory_dependencies['family_facts'] = {row['id']: row['revision'] for row in facts}
+            local_fact_sources = [local_family_fact_source(row) for row in facts]
         else:
             answer = '当前档案没有可用于回答这个问题的已确认家族病史。记录缺失无法判断亲属是否患病。'
     elif memory_request:
@@ -5116,10 +5161,12 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
                             and not row['conflicting_ids']][:10] if family_query else []
         answer = memory_answer(question, memories) if memories or not confirmed_family else ''
         if confirmed_family:
-            entries = '\n'.join(f"· {row['subject_label']}：{row['data']['name']}（{family_fact_attribution(row['source'])}）"
-                                for row in confirmed_family)
+            entries = '\n'.join(
+                f"· {row['subject_label']}：{row['data']['name']}（{family_fact_attribution(row['source'])}） [FACT-{row['id']:03}]"
+                for row in confirmed_family)
             answer = '\n\n'.join(filter(None, (answer, '结构化家族病史\n' + entries)))
             memory_dependencies['family_facts'] = {row['id']: row['revision'] for row in confirmed_family}
+            local_fact_sources = [local_family_fact_source(row) for row in confirmed_family]
         if memories:
             memory_dependencies['memories'] = {row.id: row.revision for row in memories}
     member_plans = []
@@ -5191,19 +5238,11 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
                        or not confirmation.confirmed_at or confirmation.confirmed_at <= flagged_at)]
     waiting_for_ocr = any(archive.ocr_status != 'done' for _, archive in report_context)
     needs_review = bool(report_context and (followup_intent == 'review' or awaiting_review))
-    continuation = bool(conversation and not memory_request and not upload_help and not pasted_report and re.search(
-        r'这|那|上面|刚才|还要|还需要|为什么会|怎么改善|第[一二三四五六七八九十\d]+项', question))
-    previous = assistant_history(db, account.id, member_id, limit=4, conversation_id=conversation.id) if continuation else []
-    superseded_sources = superseded_memory_messages(db, member_id, {row.id for row in previous if row.role == 'user'},
-                                                   include_candidates=True)
-    previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
-                              and not row.mode and not row.content.startswith('上传报告')
-                              and not (body.model_destination and requests_local_only(row.content))][-2:]
-    previous_questions = [row.content[:400] for row in previous_user_messages]
     codes = assistant_codes(db, question) if not memory_request and not upload_help and not pasted_report else set()
     if body.include_report_history and not memory_request and not upload_help and not pasted_report:
         codes |= historical_glucose_focus(question)
-        if re.search(r'糖尿病.{0,10}(?:确诊|诊断)|(?:确诊|诊断).{0,10}糖尿病', question) and memory_foundation.requests_personal_context(question):
+        if (re.search(r'糖尿病.{0,10}(?:确诊|诊断)|(?:确诊|诊断).{0,10}糖尿病', question)
+                and memory_foundation.requests_personal_context(question, prior_questions=previous_questions)):
             codes |= {'glucose', 'hba1c', 'fbg'} & CATALOG.keys()
     previous_codes = assistant_codes(db, previous_questions[-1]) if not codes and previous_questions else set()
     prepared = None
@@ -5240,7 +5279,7 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     use_background = bool(body.model_destination and body.include_health_context and not upload_help and not pasted_report and not knowledge_only
                           and not memory_request and not needs_review and not waiting_for_ocr
                           and not report_context and not report_requested
-                          and (codes or memory_foundation.requests_personal_context(question)))
+                          and (codes or memory_foundation.requests_personal_context(question, prior_questions=previous_questions)))
     use_plans = (plan_question and not report_context) or (
         use_background and (plan_question or re.search(r'药|处方|偏高|异常|解读|分析|风险', question)))
     has_plan_access = False
@@ -5290,13 +5329,33 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
         background_dependencies['measurement_reports'] = report_stream_snapshot(
             db, member_id, {row['report_id'] for row in rows if row['report_id']})
     background = {}
+    verified_self = is_verified_self_member(db, member, account)
+    owner_session = member.owner_id == account.id
     if use_background:
-        structured_background = structured_health_context(db, member, question, identity_values=identity_values,
-                                                           dependencies=background_dependencies)
-        background = assistant_background(db, member, question, codes, base_url, member_plans, identity_values,
-                                          dependencies=background_dependencies, priority_facts=structured_background)
+        structured_background = structured_health_context(
+            db, member, question, identity_values=identity_values, dependencies=background_dependencies,
+            self_profile=verified_self, owner_session=owner_session, prior_questions=previous_questions,
+            allow_implicit_family_risk=True)
+        effective_q = memory_foundation._effective_topic_text(question, previous_questions)
+        background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, member_plans,
+                                          identity_values, dependencies=background_dependencies,
+                                          priority_facts=structured_background)
         if structured_background:
             background['结构化健康事实'] = structured_background
+    if (body.model_destination and body.confirmed_scope_digest and not memory_request and not upload_help
+            and not needs_review and not waiting_for_ocr and (not report_requested or report_context or pasted_report)):
+        live_digest = compute_outbound_scope_digest(
+            destination=base_url, member_id=member_id,
+            include_report_history=bool(body.include_report_history),
+            include_health_context=bool(body.include_health_context),
+            explicit_ids=explicit_ids, selected_versions=selected_versions,
+            pasted=bool(pasted_report),
+            dependencies=prepared.dependencies if prepared else background_dependencies,
+            background=(prepared.context.get('同一成员的个体化背景', {}) if prepared else background),
+        )
+        if live_digest != body.confirmed_scope_digest:
+            raise HTTPException(409, {'code': 'outbound_scope_changed',
+                                      'message': '待发送的健康资料范围、版本或接收服务已变化，请重新核对授权预览后再发送。'})
     plan_used = (not report_context and plan_question and bool(member_plans)
                  or bool(background.get('用药计划') or background.get('健康计划及执行'))
                  or bool(prepared and prepared.require_supervise))
@@ -5418,9 +5477,10 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     used_fact_ids = set(fact_cited_ids(answer))
     if outcome and outcome.report_details:
         used_fact_ids.update(source['id'] for source in outcome.report_details.get('health_fact_sources', ()))
-    fact_sources = [{key: item[key] for key in ('id', 'name', 'subject', 'source_kind', 'clinical_review',
-                                               'occurred_on', 'recorded_at')} for item in structured_background
-                    if item['id'] in used_fact_ids]
+    fact_sources = local_fact_sources or [
+        {key: item[key] for key in ('id', 'name', 'subject', 'source_kind', 'clinical_review',
+                                    'occurred_on', 'recorded_at')}
+        for item in structured_background if item['id'] in used_fact_ids]
     if (report_context or pasted_report) and knowledge_queried:
         knowledge_notice = report_knowledge_notice(kb_items, rag_audit, used_ids if mode == 'model' else None)
     elif mode == 'model' and knowledge_queried and not kb_items:
@@ -5741,6 +5801,57 @@ def is_own_family_profile(member, roster):
     return [row.id for row in roster if (row.relation or '').strip() == '本人'] == [member.id]
 
 
+def is_verified_self_member(db, member, account):
+    return bool(account is not None and member.owner_id == account.id
+                and is_own_family_profile(member, family_link_roster(db, member)))
+
+
+def local_family_fact_source(row):
+    source = row['source']
+    return {
+        'id': f"FACT-{row['id']:03}",
+        'name': row['data'].get('name') or '',
+        'subject': row['subject_label'],
+        'source_kind': ('ai_candidate' if source.get('origin') == 'ai_candidate'
+                        and source['kind'] == 'self_report' else source['kind']),
+        'clinical_review': row['clinical_review'],
+        'occurred_on': row['data'].get('occurred_on'),
+        'recorded_at': row['recorded_at'],
+    }
+
+
+def enrich_fact_sources_provenance(db, member_id, account_id, sources):
+    if not sources:
+        return []
+    fact_ids = {int(item['id'].removeprefix('FACT-')) for item in sources
+                if isinstance(item.get('id'), str) and item['id'].removeprefix('FACT-').isdigit()}
+    if not fact_ids:
+        return sources
+    rows = db.execute(health_facts.fact_query(member_id).where(health_facts.HealthFact.id.in_(fact_ids))).all()
+    msg_by_fact = {fact.id: snapshot.source.get('message_id') for fact, snapshot in rows
+                   if snapshot.source.get('message_id')}
+    conversations = {}
+    if msg_by_fact:
+        conversations = dict(db.execute(select(AssistantMessage.id, Conversation.id)
+            .outerjoin(ConversationMessage, ConversationMessage.message_id == AssistantMessage.id)
+            .outerjoin(Conversation, and_(Conversation.id == ConversationMessage.conversation_id,
+                       Conversation.member_id == member_id, Conversation.account_id == account_id))
+            .where(AssistantMessage.id.in_(set(msg_by_fact.values())), AssistantMessage.member_id == member_id,
+                   AssistantMessage.account_id == account_id, AssistantMessage.role == 'user')).all())
+    enriched = []
+    for item in sources:
+        copy = dict(item)
+        raw_id = copy.get('id', '').removeprefix('FACT-')
+        fact_num = int(raw_id) if raw_id.isdigit() else None
+        msg_id = msg_by_fact.get(fact_num) if fact_num is not None else None
+        if msg_id and msg_id in conversations:
+            copy['message_id'] = msg_id
+            if conv_id := conversations[msg_id]:
+                copy['conversation_id'] = conv_id
+        enriched.append(copy)
+    return enriched
+
+
 def family_link_target(db, member, relationship, roster, *, lock=False):
     roles = memory_foundation.FAMILY_ROLES.get(relationship, ())
     if not roles or not is_own_family_profile(member, roster):
@@ -5876,13 +5987,16 @@ def attach_fact_conversations(db, member_id, account_id, rows):
 
 
 def structured_health_context(db, member, question, *, identity_values=(), dependencies=None, sections=None,
-                              personal_scope=False):
-    if not personal_scope and not memory_foundation.requests_personal_context(question):
+                              personal_scope=False, self_profile: bool | None = None, owner_session: bool = True,
+                              prior_questions=(), allow_implicit_family_risk: bool = False):
+    if not personal_scope and not memory_foundation.requests_personal_context(question, prior_questions=prior_questions):
         return []
     if sections == set():
         return []
-    selected = memory_foundation.model_context_rows(health_fact_payload(db, member), question, sections=sections,
-                                                     member_relation=member.relation)
+    selected = memory_foundation.model_context_rows(
+        health_fact_payload(db, member), question, sections=sections, member_relation=member.relation,
+        self_profile=self_profile, owner_session=owner_session, prior_questions=prior_questions,
+        allow_implicit_family_risk=allow_implicit_family_risk, explicit_member_bound=personal_scope)
     result, revisions = [], {}
     allowed_fields = {'dose', 'unit', 'frequency', 'route', 'status', 'start_date', 'end_date', 'reaction', 'severity'}
     for row in selected:
@@ -6263,10 +6377,254 @@ def extract_memory_candidates(member_id: int, body: memory_foundation.Extraction
     return {'created': created, 'duplicates': duplicates, 'needs_self_profile': False}
 
 
+def _canonical_scope_dependencies(dependencies):
+    keep = ('structured_facts', 'memories', 'measurements', 'measurement_reports',
+            'goals', 'followups', 'plans', 'previous_user_messages')
+    normalized = {}
+    for key in keep:
+        value = dependencies.get(key)
+        if not value:
+            continue
+        if isinstance(value, dict):
+            normalized[key] = {str(k): (list(v) if isinstance(v, tuple) else v)
+                               for k, v in sorted(value.items(), key=lambda item: str(item[0]))}
+        elif isinstance(value, (list, tuple, set)):
+            normalized[key] = list(value)
+        else:
+            normalized[key] = value
+    return normalized
+
+
+def compute_outbound_scope_digest(*, destination, member_id, include_report_history, include_health_context,
+                                  explicit_ids, selected_versions, pasted, dependencies, background):
+    payload = {
+        'destination': destination or '',
+        'member_id': member_id,
+        'include_report_history': bool(include_report_history),
+        'include_health_context': bool(include_health_context),
+        'report_ids': sorted(set(explicit_ids or ())),
+        'selected_versions': {str(k): list(v) for k, v in sorted((selected_versions or {}).items(), key=lambda x: str(x[0]))},
+        'pasted': bool(pasted),
+        'dependencies': _canonical_scope_dependencies(dependencies or {}),
+        'age_band': (background or {}).get('健康档案', {}).get('年龄段'),
+    }
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def build_outbound_chat_preview(db, account, member, body: memory_foundation.ContextInput):
+    question = body.query.strip()
+    identity_values = (member.name, member.birthday, account.name, account.username)
+    key, model, base_url = model_configuration()
+    configured = bool(key and model)
+    destination = base_url if configured else ''
+    destination_mismatch = bool(body.model_destination and body.model_destination != base_url)
+    if requests_local_only(question):
+        return {
+            'outbound_preview': True, 'local_only': True, 'configured': configured,
+            'destination': '', 'model': '', 'destination_mismatch': False,
+            'items': [], 'structured_facts': [], 'memories': [], 'text_memories': [],
+            'measurements': [], 'historical_measurements': [],
+            'selected_reports': [], 'reports': [],
+            'other_background': {}, 'other_personal_background': [],
+            'followup_questions': [], 'previous_turns_count': 0,
+            'needs_review': False, 'truncated': False,
+            'scope_digest': None,
+        }
+    explicit_ids = list(dict.fromkeys(body.report_ids or ()))
+    conversation = (get_conversation(db, account.id, member.id, body.conversation_id)
+                    if body.conversation_id is not None else None)
+    proposal = proposed_memory(question) if not explicit_ids else None
+    family_statement = not explicit_ids and not proposal and memory_foundation.family_health_statement(question)
+    named_profile_query = member.relation in ('父亲', '爸爸', '母亲', '妈妈') and bool(re.search(r'自己的|本人|(?:爸|妈|父亲|母亲)的档案', question))
+    relatives = (memory_foundation.family_history_readback(question)
+                 if not explicit_ids and not proposal and not family_statement and not named_profile_query else None)
+    memory_request = bool(proposal or family_statement or relatives is not None
+                          or (not explicit_ids and is_memory_query(question)))
+    upload_help = not explicit_ids and not memory_request and report_upload_help_intent(question)
+    pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
+    followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
+    continuation = bool(conversation and not memory_request and not upload_help and not pasted_report and re.search(
+        r'这|那|上面|刚才|还要|还需要|为什么会|怎么改善|像我(?:这样|这种)|对我(?:来说|而言)|(?:以后|将来|平时).{0,6}(?:容易|会不会)|第[一二三四五六七八九十\d]+项',
+        question))
+    previous = assistant_history(db, account.id, member.id, limit=4, conversation_id=conversation.id) if continuation else []
+    superseded_sources = superseded_memory_messages(db, member.id, {row.id for row in previous if row.role == 'user'},
+                                                   include_candidates=True)
+    previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
+                              and not row.mode and not row.content.startswith('上传报告')
+                              and not requests_local_only(row.content)][-2:]
+    previous_questions = [row.content[:400] for row in previous_user_messages]
+    local_question = re.search(r'报告|化验单|检查单|体检|计划|打卡|这次|两次|最近|我的|我爸|爸爸|妈妈|我(?:的|测|查|血)|(?:第[一二三四五六七八九十\d]+|这|那|上面一?)项', question)
+    local_question = local_question or (body.include_health_context
+                                        and memory_foundation.requests_personal_context(question, prior_questions=previous_questions))
+    local_question = local_question or (body.include_report_history and historical_glucose_focus(question))
+    knowledge_only = ((knowledge.educational_question(question) or knowledge.medical_question(question))
+                      and not explicit_ids and not local_question and not memory_request
+                      and not followup_intent and not upload_help)
+    report_context = []
+    for identifier in explicit_ids:
+        selected_report = member_report(db, account, member.id, identifier)
+        selected_archive = db.get(ReportArchive, identifier)
+        if selected_archive and selected_archive.ocr_status == 'done':
+            report_context.append((selected_report, selected_archive))
+    selected_versions = report_stream_snapshot(db, member.id, explicit_ids) if explicit_ids else {}
+    dependencies = {}
+    if previous_user_messages:
+        dependencies['previous_user_messages'] = [row.id for row in previous_user_messages]
+    structured_facts = []
+    memories_out = []
+    measurements_out = []
+    selected_reports_out = []
+    other_background = {}
+    background = {}
+    needs_review = False
+    if pasted_report or (explicit_ids and len(report_context) == len(explicit_ids)):
+        questioned_at = questioned_report_times(db, account.id, member.id, explicit_ids)
+        prepared = prepare_report_analysis(
+            db, account, member, report_context, question,
+            include_history=bool(body.include_report_history),
+            include_health_context=bool(body.include_health_context),
+            destination=base_url, confirmed_only=questioned_at,
+            pasted=pasted_report, pasted_text=question if pasted_report else '',
+            knowledge_seed=([], {'preview_skip': True}))
+        dependencies = prepared.dependencies
+        background = prepared.context.get('同一成员的个体化背景', {})
+        structured_facts = background.get('结构化健康事实', [])
+        memories_out = background.get('用户自述健康记忆', [])
+        for row in prepared.context.get('同一成员的相关历史指标', ()):
+            measurements_out.append({
+                'record_id': row.get('id'),
+                **{k: row.get(k) for k in ('id', 'report_id', 'code', 'name', 'value', 'unit', 'date', 'condition', 'evidence_type')},
+            })
+        selected_reports_out = [{
+            'id': rep.id, 'report_id': rep.id, 'name': rep.name,
+            'date': arch.report_date, 'report_date': arch.report_date,
+            'revision': arch.revision, 'subject_verified': prepared.subject_verified,
+        } for rep, arch in report_context]
+        if (body.include_report_history or body.include_health_context) and report_context and not prepared.subject_verified:
+            needs_review = True
+    else:
+        codes = assistant_codes(db, question) if not memory_request and not upload_help and not pasted_report else set()
+        if body.include_report_history and not memory_request and not upload_help and not pasted_report:
+            codes |= historical_glucose_focus(question)
+            if (re.search(r'糖尿病.{0,10}(?:确诊|诊断)|(?:确诊|诊断).{0,10}糖尿病', question)
+                    and memory_foundation.requests_personal_context(question, prior_questions=previous_questions)):
+                codes |= {'glucose', 'hba1c', 'fbg'} & CATALOG.keys()
+        previous_codes = assistant_codes(db, previous_questions[-1]) if not codes and previous_questions else set()
+        report_requested = not upload_help and not pasted_report and (explicit_report_analysis_intent(question) or bool(followup_intent))
+        plan_question = not upload_help and not pasted_report and bool(re.search(r'计划|打卡|完成率|执行|今天.*(?:运动|饮食)', question))
+        use_background = bool(body.include_health_context and not upload_help and not pasted_report and not knowledge_only
+                              and not memory_request and not report_requested
+                              and (codes or memory_foundation.requests_personal_context(question, prior_questions=previous_questions)))
+        use_plans = (plan_question) or (use_background and (plan_question or re.search(r'药|处方|偏高|异常|解读|分析|风险', question)))
+        member_plans = []
+        if not memory_request and use_plans:
+            try:
+                member_plans = plans(member.id, db, account)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+        rows = []
+        if not upload_help and not memory_request and not report_requested and not knowledge_only:
+            broad_measurements = re.search(r'最近的?体检指标|有哪些测量|健康指标趋势|我的(?:全部|最近)指标', question)
+            if body.include_report_history and (codes or broad_measurements):
+                records = member_analysis_records(db, member.id)
+                rows = [row for row in records if row['data_state'] in ('confirmed', 'corrected')
+                        and row.get('analysis_eligible') is not False
+                        and (not codes or row['code'] in codes)][:30]
+        if rows:
+            observed = [row['id'] for row in rows if row['id'] > 0]
+            dependencies['measurements'] = {row.id: observation_digest(row) for row in db.scalars(
+                select(Observation).where(Observation.member_id == member.id, Observation.id.in_(observed)))}
+            dependencies['measurement_reports'] = report_stream_snapshot(
+                db, member.id, {row['report_id'] for row in rows if row['report_id']})
+            indicators = history_evidence(rows, {'confirmed': [], 'usable_ocr_candidates': [], 'date': None})
+            for item in indicators:
+                redact_measurement_labels(item, identity_values)
+                measurements_out.append({
+                    'record_id': item.get('id'),
+                    **{k: item.get(k) for k in ('id', 'report_id', 'code', 'name', 'value', 'unit', 'date', 'condition', 'evidence_type')},
+                })
+        verified_self = is_verified_self_member(db, member, account)
+        owner_session = member.owner_id == account.id
+        if use_background:
+            structured_facts = structured_health_context(
+                db, member, question, identity_values=identity_values, dependencies=dependencies,
+                self_profile=verified_self, owner_session=owner_session, prior_questions=previous_questions,
+                allow_implicit_family_risk=True)
+            effective_q = memory_foundation._effective_topic_text(question, previous_questions)
+            background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, member_plans,
+                                              identity_values, dependencies=dependencies,
+                                              priority_facts=structured_facts)
+            if structured_facts:
+                background['结构化健康事实'] = structured_facts
+            memories_out = background.get('用户自述健康记忆', [])
+            all_facts = health_fact_payload(db, member)
+            if any(row['conflicting_ids'] or not row['source_available'] for row in all_facts if row['confirmation'] == 'confirmed'):
+                needs_review = True
+    background_labels = (
+        ('健康档案', 'profile', '基础档案'),
+        ('护理目标', 'goals', '医生目标'),
+        ('复查事项', 'followups', '复查安排'),
+        ('用药计划', 'medication_plans', '用药计划'),
+        ('健康计划及执行', 'health_plans', '近期生活计划'),
+    )
+    other_personal_background = []
+    for key_name, out_key, label_text in background_labels:
+        val = background.get(key_name)
+        if val:
+            other_background[out_key] = val
+            summary = f'{len(val)} 项' if isinstance(val, list) else (
+                '、'.join(f'{k}：{v}' for k, v in val.items() if v) if isinstance(val, dict) else str(val)
+            )
+            other_personal_background.append({'kind': out_key, 'label': label_text, 'summary': summary[:160]})
+    text_memories = []
+    for idx, entry in enumerate(memories_out):
+        if isinstance(entry, dict):
+            cat_label = entry.get('分类') or '健康记忆'
+            content_val = entry.get('内容') or ''
+            valid_until = entry.get('有效至')
+        else:
+            cat_label, sep, content_val = str(entry).partition('：')
+            cat_label, content_val = (cat_label, content_val) if sep else ('健康记忆', str(entry))
+            valid_until = None
+        text_memories.append({
+            'id': idx + 1,
+            'category': cat_label,
+            'category_label': cat_label,
+            'content': content_val,
+            'valid_until': valid_until,
+        })
+    followup_questions = [redact_text(q, identity_values) for q in previous_questions]
+    scope_digest = compute_outbound_scope_digest(
+        destination=base_url, member_id=member.id,
+        include_report_history=bool(body.include_report_history),
+        include_health_context=bool(body.include_health_context),
+        explicit_ids=explicit_ids, selected_versions=selected_versions,
+        pasted=bool(pasted_report), dependencies=dependencies, background=background,
+    ) if configured and not destination_mismatch else None
+    return {
+        'outbound_preview': True, 'local_only': False, 'configured': configured,
+        'destination': destination, 'model': model if configured else '',
+        'destination_mismatch': destination_mismatch,
+        'self_profile': is_verified_self_member(db, member, account),
+        'items': structured_facts, 'structured_facts': structured_facts,
+        'memories': memories_out, 'text_memories': text_memories,
+        'measurements': measurements_out, 'historical_measurements': measurements_out,
+        'selected_reports': selected_reports_out, 'reports': selected_reports_out,
+        'other_background': other_background, 'other_personal_background': other_personal_background,
+        'followup_questions': followup_questions, 'previous_turns_count': len(previous_questions),
+        'needs_review': needs_review, 'truncated': False,
+        'scope_digest': scope_digest,
+    }
+
+
 @app.post('/api/v1/members/{member_id}/health-context/preview')
-def preview_health_context(member_id: int, body: memory_foundation.ContextInput, db=Depends(database),
-                           account=Depends(current_account)):
+def preview_health_context(member_id: int, body: memory_foundation.ContextInput, response: Response,
+                           db=Depends(database), account=Depends(current_account)):
+    response.headers['Cache-Control'] = 'private, no-store'
     member = health_fact_access(db, account, member_id)
+    if body.outbound_preview:
+        return build_outbound_chat_preview(db, account, member, body)
     rows = health_fact_payload(db, member)
     rows.extend({'id': row.id, 'kind': 'goal', 'record_type': 'care_goal', 'recorded_at': row.updated_at,
         'data': {'name': CATALOG.get(row.code, {}).get('name', row.code), 'low': row.low, 'high': row.high,
@@ -6275,7 +6633,8 @@ def preview_health_context(member_id: int, body: memory_foundation.ContextInput,
         'confirmation': 'confirmed', 'conflicting_ids': []}
         for row in db.scalars(select(CareGoal).where(CareGoal.member_id == member_id, CareGoal.state == 'active')
                               .order_by(CareGoal.updated_at.desc(), CareGoal.id.desc())))
-    return memory_foundation.assemble_context(rows, body, weekly_today())
+    return memory_foundation.assemble_context(
+        rows, body, weekly_today(), self_profile=is_verified_self_member(db, member, account))
 
 
 class MemoryInput(BaseModel):

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import AgentInbox from './AgentInbox.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import HealthFacts from './HealthFacts.vue'
 import MarkdownMessage from './MarkdownMessage.vue'
+import MemoryExtraction from './MemoryExtraction.vue'
 import ReportAnalysisDetails from './ReportAnalysisDetails.vue'
 import type { ReportDetails } from './ReportAnalysisDetails.vue'
 import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus } from 'lucide-vue-next'
@@ -33,9 +35,9 @@ type InvestigationTask = {
   destination: string; question?: string | null
   trace: { at: string; state: string; steps: { tool: string; ok: boolean; count?: number }[]; fallback: boolean }[]
 }
-type FactSource = { id: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string }
+type FactSource = { id: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string; conversation_id?: number; message_id?: number }
 type MeasurementSource = { record_id: number; report_id: number | null; name: string; value: number; unit: string; date: string; condition: string; evidence_type: string }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; local_only?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; local_only?: boolean; suggest_memory_save?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
 const comparisonToolNames: Record<string, string> = {
   load_skill: '加载比较技能', read_selected_reports: '查看所选报告',
   compare_measurements: '对照指标', search_guidelines: '检索已审指南', read_knowledge_source: '核对指南原文与表格', unknown: '未知工具',
@@ -87,7 +89,7 @@ const emit = defineEmits<{
   openWeeklyReview: [week: string, cardId: number]
   openMemoryExtraction: [messageId: number]
   sourceOpened: []
-  openFact: [id: number]
+  openFact: [id?: number]
   startPlan: [text: string, localOnly: boolean, messageId: number]
 }>()
 const messages = ref<Message[]>([])
@@ -514,8 +516,29 @@ function chooseReplyMode(mode: ReplyMode) {
 }
 const includeHistory = ref(false)
 const includeHealthContext = ref(false)
-type AnalysisChoice = { destination?: string; includeHistory?: boolean; includeHealthContext?: boolean }
+type AnalysisChoice = { destination?: string; includeHistory?: boolean; includeHealthContext?: boolean; scopeDigest?: string }
+type OutboundPreviewFact = { id: string; fact_id?: number; kind: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string; summary?: string }
+type OutboundPreviewMemory = { id: number; category: string; category_label: string; content: string; updated_at?: string | null }
+type OutboundPreviewMeasurement = { record_id: number; report_id: number | null; name: string; value: number; unit: string; date: string; condition: string; evidence_type: string }
+type OutboundPreviewReport = { id: number; report_id: number; name: string; report_date: string | null; revision: number }
+type OutboundPreviewBackground = { kind: string; label: string; summary: string }
+type OutboundPreview = {
+  key: string
+  destination: string
+  scope_digest: string
+  reports: OutboundPreviewReport[]
+  structured_facts: OutboundPreviewFact[]
+  text_memories: OutboundPreviewMemory[]
+  historical_measurements: OutboundPreviewMeasurement[]
+  other_personal_background: OutboundPreviewBackground[]
+  followup_questions: string[]
+}
 const pendingAnalysis = ref<{ ids: number[]; destination: string; question: string } | null>(null)
+const outboundPreview = ref<OutboundPreview | null>(null)
+const outboundPreviewLoading = ref(false)
+const consentScopeNotice = ref('')
+let outboundPreviewVersion = 0
+let activePreviewTask: Promise<OutboundPreview | null> | null = null
 const canIncludeReportBackground = computed(() => {
   const ids = pendingAnalysis.value?.ids || []
   return ids.length > 0 && ids.every(id => {
@@ -525,6 +548,82 @@ const canIncludeReportBackground = computed(() => {
 })
 const canIncludeHealthContext = computed(() => canIncludeReportBackground.value || !!pendingAnalysis.value
   && !pendingAnalysis.value.ids.length && !looksLikePastedReport(pendingAnalysis.value.question))
+function currentOutboundPreviewKey() {
+  const pending = pendingAnalysis.value
+  if (!pending) return ''
+  return JSON.stringify([
+    props.memberId,
+    activeChat.value,
+    pending.destination,
+    pending.question,
+    pending.ids,
+    canIncludeHealthContext.value && includeHistory.value,
+    canIncludeHealthContext.value && includeHealthContext.value,
+  ])
+}
+function refreshOutboundPreview(): Promise<OutboundPreview | null> {
+  const pending = pendingAnalysis.value
+  if (!pending || !props.canRead || !props.memberId) {
+    outboundPreview.value = null
+    outboundPreviewLoading.value = false
+    activePreviewTask = null
+    return Promise.resolve(null)
+  }
+  const key = currentOutboundPreviewKey()
+  const currentVer = ++outboundPreviewVersion
+  outboundPreviewLoading.value = true
+  const task = props.request(`/members/${props.memberId}/health-context/preview`, {
+    method: 'POST',
+    body: JSON.stringify({
+      query: pending.question,
+      conversation_id: activeChat.value,
+      report_ids: pending.ids,
+      include_report_history: canIncludeHealthContext.value && includeHistory.value,
+      include_health_context: canIncludeHealthContext.value && includeHealthContext.value,
+      model_destination: pending.destination,
+      outbound_preview: true,
+    }),
+  }).then((result: any): OutboundPreview | null => {
+    if (currentVer !== outboundPreviewVersion) return outboundPreview.value
+    if (!result || typeof result.scope_digest !== 'string') {
+      outboundPreview.value = null
+      return null
+    }
+    const next: OutboundPreview = {
+      key,
+      destination: result.destination || pending.destination,
+      scope_digest: result.scope_digest,
+      reports: Array.isArray(result.reports) ? result.reports : [],
+      structured_facts: Array.isArray(result.structured_facts) ? result.structured_facts : [],
+      text_memories: Array.isArray(result.text_memories) ? result.text_memories : [],
+      historical_measurements: Array.isArray(result.historical_measurements) ? result.historical_measurements : [],
+      other_personal_background: Array.isArray(result.other_personal_background) ? result.other_personal_background : [],
+      followup_questions: Array.isArray(result.followup_questions) ? result.followup_questions : [],
+    }
+    outboundPreview.value = next
+    return next
+  }).catch((): OutboundPreview | null => {
+    if (currentVer === outboundPreviewVersion) outboundPreview.value = null
+    return null
+  }).finally(() => {
+    if (currentVer === outboundPreviewVersion) {
+      outboundPreviewLoading.value = false
+      activePreviewTask = null
+    }
+  })
+  activePreviewTask = task
+  return task
+}
+watch([pendingAnalysis, includeHistory, includeHealthContext], ([pending]) => {
+  if (!pending) {
+    outboundPreviewVersion++
+    outboundPreview.value = null
+    outboundPreviewLoading.value = false
+    activePreviewTask = null
+    return
+  }
+  void refreshOutboundPreview()
+})
 let resolveAnalysis: ((choice: AnalysisChoice | null) => void) | undefined
 const preparingAnalysis = ref(false)
 // This only bypasses the consent dialog for a clear local request. The server enforces the restriction.
@@ -536,10 +635,28 @@ function finishAnalysis(choice: AnalysisChoice | null) {
   const resolve = resolveAnalysis
   resolveAnalysis = undefined
   pendingAnalysis.value = null
+  consentScopeNotice.value = ''
   consentDialog.value?.close()
   resolve?.(choice)
 }
-async function requestReportAnalysis(question: string, ids: number[], requireModel = false) {
+async function confirmConsentSend() {
+  const pending = pendingAnalysis.value
+  if (!pending) return
+  const expectedKey = currentOutboundPreviewKey()
+  let preview = outboundPreview.value
+  if (preview?.key !== expectedKey && activePreviewTask) {
+    preview = await activePreviewTask
+  }
+  if (pendingAnalysis.value !== pending) return
+  finishAnalysis({
+    destination: pending.destination,
+    includeHistory: canIncludeHealthContext.value && includeHistory.value,
+    includeHealthContext: canIncludeHealthContext.value && includeHealthContext.value,
+    scopeDigest: preview?.key === expectedKey ? preview.scope_digest : undefined,
+  })
+}
+async function requestReportAnalysis(question: string, ids: number[], requireModel = false,
+    preset?: { includeHistory?: boolean; includeHealthContext?: boolean; notice?: string }) {
   if (!question.trim() || sending.value || uploading.value || memorySaving.value || historyLoading.value || props.loading
       || preparingAnalysis.value || resolveAnalysis || !props.canRead) return false
   if (hasLocalInstruction(question)) return send(question, ids)
@@ -555,8 +672,9 @@ async function requestReportAnalysis(question: string, ids: number[], requireMod
   }
   let choice: AnalysisChoice | null = {}
   if (modelDestination.value) {
-    includeHistory.value = false
-    includeHealthContext.value = false
+    includeHistory.value = !!preset?.includeHistory
+    includeHealthContext.value = !!preset?.includeHealthContext
+    consentScopeNotice.value = preset?.notice || ''
     choice = await new Promise<AnalysisChoice | null>(resolve => {
       resolveAnalysis = resolve
       pendingAnalysis.value = { ids: [...ids], destination: modelDestination.value, question }
@@ -653,6 +771,36 @@ const imagePreview = ref<{ attachment: Attachment; time: string } | null>(null)
 const memoryDrafts = ref<Record<number, string>>({})
 const memoryCategories = ref<Record<number, string>>({})
 const memorySaving = ref(false)
+const inlineExtractionMessageId = ref<number>()
+const inlineCandidatesRevision = ref(0)
+const dismissedMemoryHints = ref<Record<number, boolean>>({})
+function openInlineExtraction(messageId: number) {
+  inlineExtractionMessageId.value = messageId
+}
+function closeInlineExtraction() {
+  inlineExtractionMessageId.value = undefined
+}
+function onInlineExtracted(messageId: number) {
+  inlineExtractionMessageId.value = messageId
+  inlineCandidatesRevision.value++
+}
+async function jumpToConversationMessage(conversationId: number, messageId: number) {
+  if (!props.canRead) return
+  if (activeChat.value !== conversationId) {
+    if (!chats.value.some(chat => chat.id === conversationId)) await refreshChats().catch(() => {})
+    if (chats.value.some(chat => chat.id === conversationId)) {
+      await selectChat(conversationId)
+    } else {
+      error.value = '这条原对话当前不可查看。'
+      return
+    }
+  }
+  if (messages.value.some(row => row.id === messageId)) {
+    await scrollToReply(messageId)
+  } else {
+    error.value = '这条原对话当前不可查看。'
+  }
+}
 function isSavedUserText(message: Message) {
   return props.canRead && props.canWrite && message.role === 'user'
     && message.id > 0 && message.content.trim().length >= 4 && !message.uploading
@@ -725,6 +873,7 @@ async function initializeChats() {
   interruptedSend.value = undefined
   activeChat.value = null
   messages.value = []
+  inlineExtractionMessageId.value = undefined
   memoryDrafts.value = {}; memoryCategories.value = {}
   chats.value = []
   input.value = ''
@@ -761,6 +910,7 @@ async function selectChat(id: number) {
   let savedTask: string | null = null
   try { savedTask = sessionStorage.getItem(reportTaskStorageKey(id)) } catch { /* Optional session state. */ }
   activeChat.value = id
+  inlineExtractionMessageId.value = undefined
   localStorage.setItem(storageKey(), String(id))
   historyOpen.value = false
   editingChat.value = null
@@ -786,6 +936,7 @@ async function newChat() {
   if (sending.value || uploading.value || historyLoading.value) return
   ++version
   activeChat.value = null
+  inlineExtractionMessageId.value = undefined
   localStorage.setItem(storageKey(), 'new')
   messages.value = []
   interruptedSend.value = undefined
@@ -1004,6 +1155,7 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
       headers: { Accept: chatStreamType }, signal: reply.controller.signal,
       method: 'POST', body: JSON.stringify({ content, report_ids: reportIds, conversation_id: chatId,
         model_destination: choice.destination, include_report_history: choice.includeHistory, include_health_context: choice.includeHealthContext,
+        confirmed_scope_digest: choice.scopeDigest,
         investigation_request_id: investigationRequestId }),
     })
     const saved = await readChatReply<Message>(response, text => {
@@ -1039,6 +1191,17 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
     void refreshChats().catch(() => { /* The reply is already saved. */ })
     return true
   } catch (e) {
+    const failure = e as Error & { status?: number; code?: string }
+    if (isCurrent() && failure?.status === 409 && (failure.code === 'outbound_scope_changed' || failure.code === 'model_destination_changed' || /配置已变化|发送对象|范围.*已变化/.test(failure.message || ''))) {
+      messages.value = messages.value.filter(m => m.id !== optimistic.id)
+      discardActiveReply()
+      void requestReportAnalysis(content, reportIds, true, {
+        includeHistory: !!choice.includeHistory,
+        includeHealthContext: !!choice.includeHealthContext,
+        notice: failure.message || '发送范围、资料版本或接收服务已变化，请重新核对本次外发内容后再确认发送。',
+      })
+      return false
+    }
     if (isCurrent()) {
       const incomplete = reply.stopRequested ? '已停止生成。' : reply.timedOut ? '连接超时，回答未完成。'
         : e instanceof TypeError ? '连接中断，回答未完成。' : (e as Error).message || '回答未完成。'
@@ -1059,6 +1222,11 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
   }
 }
 watch(() => [props.memberId, props.canRead], initializeChats)
+watch(() => props.sourceTarget, async target => {
+  if (!target || historyLoading.value || !props.canRead) return
+  await jumpToConversationMessage(target.conversationId, target.messageId)
+  emit('sourceOpened')
+})
 watch(() => [props.memberId, props.canRead, activeChat.value], () => {
   if (resolveAnalysis) finishAnalysis(null)
 })
@@ -1302,8 +1470,12 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
                 <span v-if="source.occurred_on"> · 事件时间 {{ source.occurred_on }}</span>
                 <span v-if="source.recorded_at"> · 登记 {{ source.recorded_at.slice(0, 10) }}</span>
                 <span v-if="source.clinical_review !== 'verified'"> · 未经临床核验</span>
-                <button v-if="source.id.startsWith('FACT-')" type="button" class="text-link"
-                  @click="emit('openFact', Number(source.id.slice(5)))">查看档案记录</button>
+                <div class="source-fact-links">
+                  <button v-if="source.id.startsWith('FACT-')" type="button" class="text-link"
+                    @click="emit('openFact', Number(source.id.slice(5)))">查看档案记录</button>
+                  <button v-if="source.conversation_id && source.message_id" type="button" class="text-link"
+                    @click="jumpToConversationMessage(source.conversation_id, source.message_id)">打开原对话</button>
+                </div>
               </li>
             </ul>
           </details>
@@ -1428,15 +1600,40 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
           <button v-if="message.role === 'assistant' && !message.comparison_task && message.report_sources?.length && !isReportUpload(message) && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead"
             class="text-link" type="button" :disabled="comparisonBusy || sending || uploading"
             @click="openComparison(undefined, '比较报告中的指标变化', message.report_sources.map(source => source.report_id))">选报告比较变化</button>
+          <div v-if="message.suggest_memory_save && canExtractMessage(message) && !message.memory_proposal && inlineExtractionMessageId !== message.id && !dismissedMemoryHints[message.id]"
+            class="chat-memory-hint" role="note" aria-label="长期健康记忆提示">
+            <span>这条健康陈述值得长期记入<strong>{{ memberName }}</strong>的档案，可在对话内直接核对并保存。</span>
+            <div class="chat-memory-hint-actions">
+              <button type="button" class="secondary" :disabled="sending" @click="openInlineExtraction(message.id)">在对话内核对并保存</button>
+              <button type="button" class="text-link" @click="dismissedMemoryHints[message.id] = true">暂不提示</button>
+            </div>
+          </div>
           <div v-if="isSavedUserText(message) && message.mode !== 'out_of_scope' && (canManage || canSupervise)" class="chat-fact-actions">
             <button v-if="canExtractMessage(message)" type="button" class="text-link chat-extract-fact"
-              :disabled="sending" @click="emit('openMemoryExtraction', message.id)">提取健康事实</button>
+              :disabled="sending" @click="openInlineExtraction(message.id)">提取健康事实</button>
             <button v-else-if="message.local_only || memberRelation !== '本人'" type="button" class="text-link"
               :disabled="sending" @click="emit('navigate', '健康档案')">前往档案手动登记</button>
             <button v-if="canSupervise && !message.memory_proposal" type="button" class="text-link"
               :disabled="sending" @click="emit('startPlan', message.content, !!message.local_only, message.id)">用这条需求制定计划</button>
             <button v-if="message.mode === 'health_correction'" type="button" class="text-link"
               :disabled="sending" @click="emit('navigate', '健康档案')">查看并更正已有记录</button>
+          </div>
+          <div v-if="inlineExtractionMessageId === message.id && canExtractMessage(message)" class="chat-inline-extraction">
+            <div class="chat-inline-extraction-bar">
+              <strong>对话内记忆提取与核对 · {{ memberName }}</strong>
+              <div class="chat-inline-extraction-links">
+                <button v-if="canRead" type="button" class="text-link" @click="emit('openFact')">查看或手动维护健康档案</button>
+                <button type="button" class="text-link" @click="emit('openMemoryExtraction', message.id)">在健康记忆页打开</button>
+                <button type="button" class="text-link" @click="closeInlineExtraction">收起</button>
+              </div>
+            </div>
+            <MemoryExtraction :key="'inline-extract-' + message.id" :member-id="memberId" :initial-message-id="message.id"
+              :request="request" @extracted="onInlineExtracted" />
+            <HealthFacts v-if="canRead" :key="'inline-facts-' + message.id" :refresh-key="inlineCandidatesRevision"
+              :source-message-id="message.id" :member-id="memberId" :member-name="memberName" :can-write="canWrite"
+              :reports="reports" :request="request" candidates-only
+              @open-fact="emit('openFact', $event)"
+              @open-chat="jumpToConversationMessage" />
           </div>
           <div class="chat-message-meta"><small v-if="message.mode && !isReportUpload(message) && !message.auto_analysis && !['report_selection', 'report_pending'].includes(message.mode)" class="answer-mode">{{ answerModeLabel(message) }}</small><time v-if="message.clock" :datetime="message.created_at || undefined" :title="message.fullTime">{{ message.clock }}</time><button v-if="message.role === 'assistant' && message.content.trim()" type="button" class="message-copy-button" :aria-label="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制小康回复' : '复制小康回复'" :title="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制' : '复制'" @click="copyAssistantMessage(message)"><Check v-if="copyState?.messageId === message.id && copyState.status === 'copied'" :size="14" /><Copy v-else :size="14" />{{ copyState?.messageId === message.id ? (copyState.status === 'copied' ? '已复制' : '复制失败') : '复制' }}</button></div>
         </article>
@@ -1529,8 +1726,8 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
     <dialog ref="consentDialog" class="modal" aria-label="确认发送给 AI" @cancel.prevent="finishAnalysis(null)">
       <template v-if="pendingAnalysis">
         <h2>确认发送给 AI</h2>
+        <p v-if="consentScopeNotice" class="error" role="alert">{{ consentScopeNotice }}</p>
         <p>成员：{{ memberName }}</p>
-        <p style="overflow-wrap:anywhere">接收服务：{{ pendingAnalysis.destination }}</p>
         <p v-if="!looksLikePastedReport(pendingAnalysis.question)" class="chat-consent-question">{{ pendingAnalysis.question }}</p>
         <template v-if="pendingAnalysis.ids.length || looksLikePastedReport(pendingAnalysis.question)">
           <p>发送本次问题和报告的结构化结果。</p>
@@ -1539,13 +1736,52 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
           </template>
           <p v-else>核对原件的受检者后，可以结合这个成员的历史和健康档案。</p>
         </template>
-        <p v-else>发送本次问题。追问时可能附带最近的相关问题。科普问题只使用公开医学资料。</p>
         <label v-if="canIncludeHealthContext"><input v-model="includeHistory" type="checkbox"> 同时发送与问题相关的历史指标</label>
         <label v-if="canIncludeHealthContext"><input v-model="includeHealthContext" type="checkbox"> 同时发送本次问题相关、已确认的健康档案（如病史、家族史或实际用药）</label>
+        <details class="auth-details">
+          <summary>查看授权详情</summary>
+          <p style="overflow-wrap:anywhere">接收服务：{{ outboundPreview?.destination || pendingAnalysis.destination }}</p>
+          <p v-if="!pendingAnalysis.ids.length && !looksLikePastedReport(pendingAnalysis.question)">默认仅发送本次问题；追问时可能附带最近同会话相关问题，科普问题只使用公开医学资料。</p>
+        </details>
+        <div v-if="outboundPreview || outboundPreviewLoading" class="chat-outbound-preview" role="region" aria-label="实际发送资料范围预览">
+          <strong>实际发送资料明细</strong>
+          <p v-if="outboundPreviewLoading && !outboundPreview" class="outbound-preview-note" role="status">正在核对本次将发送的个人资料范围…</p>
+          <template v-else-if="outboundPreview">
+            <ul class="outbound-preview-list">
+              <li v-if="outboundPreview.followup_questions.length">对话追问上下文：最近 {{ outboundPreview.followup_questions.length }} 条同会话问题</li>
+              <li v-if="outboundPreview.reports.length">所选报告结构化结果（{{ outboundPreview.reports.length }}）：{{ outboundPreview.reports.map(row => `${row.name}${row.report_date ? '（' + row.report_date + '）' : ''}`).join('、') }}</li>
+              <li v-if="outboundPreview.structured_facts.length">健康事实（{{ outboundPreview.structured_facts.length }}）：
+                <ul>
+                  <li v-for="fact in outboundPreview.structured_facts" :key="fact.id">
+                    {{ fact.subject }} · {{ fact.name }} · {{ factSourceLabels[fact.source_kind] || '档案填报' }}<span v-if="fact.clinical_review !== 'verified'"> · 未经临床核验</span>
+                  </li>
+                </ul>
+              </li>
+              <li v-if="outboundPreview.text_memories.length">文本健康记忆（{{ outboundPreview.text_memories.length }}）：
+                <ul>
+                  <li v-for="memory in outboundPreview.text_memories" :key="memory.id">{{ memory.category_label }} · {{ memory.content }}</li>
+                </ul>
+              </li>
+              <li v-if="outboundPreview.historical_measurements.length">历史测量指标（{{ outboundPreview.historical_measurements.length }}）：
+                <ul>
+                  <li v-for="row in outboundPreview.historical_measurements" :key="row.record_id">{{ row.date }} · {{ row.name }} {{ row.value }} {{ row.unit }}（{{ row.condition }}）</li>
+                </ul>
+              </li>
+              <li v-if="outboundPreview.other_personal_background.length">其他个人背景（{{ outboundPreview.other_personal_background.length }}）：
+                <ul>
+                  <li v-for="(bg, idx) in outboundPreview.other_personal_background" :key="idx">{{ bg.label }} · {{ bg.summary }}</li>
+                </ul>
+              </li>
+              <li v-if="!outboundPreview.reports.length && !outboundPreview.structured_facts.length && !outboundPreview.text_memories.length && !outboundPreview.historical_measurements.length && !outboundPreview.other_personal_background.length">
+                附加个人档案：本次不附带健康事实、文本记忆、历史报告或其他个人背景
+              </li>
+            </ul>
+          </template>
+        </div>
         <div class="actions">
           <button type="button" class="secondary" autofocus @click="finishAnalysis(null)">取消</button>
           <button type="button" class="secondary" @click="finishAnalysis({})">仅在本地整理</button>
-          <button type="button" class="primary" @click="finishAnalysis({ destination: pendingAnalysis.destination, includeHistory: canIncludeHealthContext && includeHistory, includeHealthContext: canIncludeHealthContext && includeHealthContext })">确认发送</button>
+          <button type="button" class="primary" @click="confirmConsentSend">确认发送</button>
         </div>
       </template>
     </dialog>

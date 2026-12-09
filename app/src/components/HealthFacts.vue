@@ -11,6 +11,7 @@ import {
 
 const props = defineProps<{
   memberId: number
+  memberName?: string
   canWrite: boolean
   candidatesOnly?: boolean
   sourceMessageId?: number
@@ -106,6 +107,22 @@ const visibleCandidates = computed(() => candidates.value.filter(fact =>
   !props.sourceMessageId || showAllCandidates.value || fact.source.message_id === props.sourceMessageId))
 const confirmedFamily = computed(() => current.value.filter(fact => fact.kind === 'family_history'))
 const isCandidate = (fact: HealthFact) => fact.confirmation === 'pending' && fact.source.kind === 'ai_candidate'
+const processedFromSource = computed(() => props.candidatesOnly && props.sourceMessageId !== undefined
+  ? facts.value.filter(fact => fact.source.message_id === props.sourceMessageId && fact.confirmation !== 'pending')
+  : [])
+function processedStateLabel(fact: HealthFact) {
+  if (fact.confirmation === 'confirmed' && fact.data.status !== 'stopped' && fact.effective_state !== 'expired') {
+    return (fact.clinical_review ?? fact.source.clinical_review) === 'verified'
+      ? '已确认入档（生效中）' : '已确认入档（生效中 · 未经临床核验）'
+  }
+  if (fact.confirmation === 'withdrawn' && fact.source.kind === 'ai_candidate') return '已拒绝候选（未写入正式档案）'
+  if (fact.confirmation === 'inactive') return '已停用'
+  if (fact.confirmation === 'withdrawn') return '已撤销'
+  return '历史记录'
+}
+function processedSubjectLabel(fact: HealthFact) {
+  return fact.subject_label ?? fact.source.subject_label ?? fact.data.relationship ?? '该档案成员'
+}
 function openChat(conversationId: number, messageId: number) { emit('openChat', conversationId, messageId) }
 
 async function focusFact(id?: number) {
@@ -375,6 +392,23 @@ onBeforeUnmount(() => {
           @edit="openEdit(fact.kind, $event)" @history="seeHistory" @revoke="openRevoke" @open-chat="openChat" />
       </details>
       <p v-if="candidatesOnly && !visibleCandidates.length" class="help">{{ sourceMessageId && !showAllCandidates ? '这条对话暂无待核对的候选。' : '暂无待核对的 AI 候选。' }}</p>
+      <div v-if="processedFromSource.length" class="my-card fact-group processed-source-summary" role="region" aria-label="本次对话已处理记录">
+        <header class="group-heading"><h3>本次对话已处理记录（{{ processedFromSource.length }}）</h3></header>
+        <ul class="processed-source-list">
+          <li v-for="fact in processedFromSource" :key="fact.id">
+            <div class="processed-source-main">
+              <strong>{{ kindLabels[fact.kind] }} · {{ factTitle(fact) }}</strong>
+              <span>归属成员：{{ memberName || '当前成员' }} · 信息主体：{{ processedSubjectLabel(fact) }}</span>
+              <span>当前状态：{{ processedStateLabel(fact) }}</span>
+            </div>
+            <div class="processed-source-links">
+              <button v-if="fact.confirmation === 'confirmed'" type="button" class="text-link" @click="emit('openFact', fact.id)">定位到档案卡片</button>
+              <button v-if="fact.source.conversation_id && fact.source.message_id" type="button" class="text-link"
+                @click="openChat(fact.source.conversation_id, fact.source.message_id)">定位原对话消息</button>
+            </div>
+          </li>
+        </ul>
+      </div>
       <section v-if="candidatesOnly && confirmedFamily.length" class="my-card fact-group" aria-label="已确认家族病史">
         <header class="group-heading"><h3>已确认家族病史</h3></header>
         <HealthFactCard v-for="fact in confirmedFamily" :key="fact.id" :fact="fact" :member-id="memberId" :can-write="canWrite"
@@ -498,6 +532,12 @@ details.fact-group[open]>.fact-card { margin-top:8px; }
 .fact-dialog .check-row input { margin:0; min-width:18px; min-height:18px; }
 .fact-dialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
 .fact-dialog>.fact-card { margin-top:8px; }
+.processed-source-list { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.processed-source-list li { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:6px 12px; padding:10px 12px; border:1px solid #e0e7f4; border-radius:10px; background:#f8faff; font-size:13px; }
+.processed-source-main { display:grid; gap:3px; min-width:0; }
+.processed-source-main strong { color:#23204a; overflow-wrap:anywhere; }
+.processed-source-main span { color:#514c68; overflow-wrap:anywhere; }
+.processed-source-links { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; }
 @media (max-width:420px) {
   .fact-dialog :is(input:not([type="checkbox"]),select,textarea) { font-size:16px; }
   .fact-group .group-heading button,.fact-dialog footer button { min-height:44px; }

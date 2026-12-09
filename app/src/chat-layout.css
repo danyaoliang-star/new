@@ -111,3 +111,22 @@
 .history-select span { min-width:0; flex:1 }
 .chat-history-panel > footer { gap:8px; flex-wrap:wrap; padding-top:12px; margin-top:12px; overflow-wrap:anywhere }
 .chat-fact-actions { display:flex; flex-wrap:wrap; gap:4px 12px; }
+.source-fact-links { display:flex; flex-wrap:wrap; gap:6px 12px; margin-top:4px; }
+.chat-memory-hint { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; margin-top:8px; padding:10px 12px; border:1px solid #d7d3f2; border-radius:12px; background:#f6f4ff; color:#352f64; font-size:13px; line-height:1.5; max-width:100%; box-sizing:border-box; }
+.chat-memory-hint-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+.chat-memory-hint-actions .secondary { min-height:36px; padding:6px 12px; font-size:12px; }
+.chat-inline-extraction { display:grid; gap:10px; width:100%; max-width:100%; box-sizing:border-box; margin-top:10px; padding:12px; border:1px solid #d9d6ef; border-radius:14px; background:#faf9ff; color:#1f1b45; text-align:left; }
+.chat-inline-extraction-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; font-size:13px; }
+.chat-inline-extraction-links { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.chat-outbound-preview { display:grid; gap:6px; margin-top:8px; padding:10px 12px; border:1px solid #dcd8ee; border-radius:12px; background:#f7f6fc; font-size:13px; line-height:1.55; max-height:220px; overflow:auto; overscroll-behavior:contain; }
+.chat-outbound-preview strong { color:#322c66; font-size:13px; }
+.outbound-preview-note { margin:0; color:#5e587a; }
+.outbound-preview-list { margin:0; padding-left:18px; display:grid; gap:4px; color:#3f3a60; }
+.outbound-preview-list ul { margin:3px 0 0; padding-left:16px; display:grid; gap:2px; }
+.outbound-preview-list li { overflow-wrap:anywhere; }
+.auth-details { margin:4px 0; padding:8px 10px; border:1px solid #e0dcf0; border-radius:10px; background:#f8f7fc; font-size:12px; color:#575172; }
+.auth-details summary { cursor:pointer; font-weight:600; color:#453f6e; list-style:none; }
+.auth-details summary::-webkit-details-marker { display:none; }
+.auth-details summary::before { content:'▸ '; }
+.auth-details[open] summary::before { content:'▾ '; }
+.auth-details p { margin:6px 0 0; line-height:1.5; overflow-wrap:anywhere; }

@@ -4,17 +4,20 @@ from datetime import date
 import json
 import os
 import re
+from functools import lru_cache
 from typing import Literal
 
 import httpx
 from pydantic import Field, ValidationError
 from sqlalchemy import Boolean, Column, ForeignKey, Integer, String
 
-from backend import health_facts
+from backend import health_facts, knowledge
 from backend.chat_intent import family_statement_clauses
 from backend.fact_provenance import medication_plan_requested
 from backend.health_memory import fingerprint, lookup_segments
+from backend.indicator_catalog import CATALOG
 from backend.knowledge import Base
+from backend.medical_context import INDICATOR_TERMS
 
 
 GEMINI_DESTINATION = 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -64,9 +67,15 @@ class ExtractionResult(health_facts.FactInputModel):
 
 
 class ContextInput(health_facts.FactInputModel):
-    query: str = Field(min_length=2, max_length=200)
+    query: str = Field(min_length=1, max_length=16000)
     kinds: list[health_facts.FactKind | Literal['goal']] | None = Field(None, max_length=7)
     budget: int = Field(3200, ge=128, le=8000, strict=True)
+    outbound_preview: bool = Field(False, strict=True)
+    conversation_id: int | None = Field(None, gt=0, strict=True)
+    report_ids: list[int] = Field(default_factory=list, max_length=6)
+    include_report_history: bool = Field(False, strict=True)
+    include_health_context: bool = Field(True, strict=True)
+    model_destination: str | None = Field(None, max_length=500)
 
 
 class FamilyLinkInput(health_facts.FactInputModel):
@@ -154,7 +163,7 @@ _FAMILY_LOOKUP = re.compile(
     r'(?:得过|患过|有过|有|确诊过|记录了)(?:什么病|哪(?:些|几种|种)病|什么病史|哪些病史)|'
     rf'{_FAMILY_SUBJECT}(?:的)?(?:既往)?(?:病史|家族病史|家族史)(?:是什么|有哪些|有什么)?|'
     rf'{_FAMILY_SUBJECT}(?:的)?(?:档案|健康记录)(?:里|中)?(?:记录了|有哪些|有什么)(?:哪些)?(?:病史|家族史)|'
-    r'(?:我(?:的|有(?:哪些|什么))?)?(?:家族病史|家族史)(?:是什么|有哪些|有什么)?)(?:吗|呢)?')
+    r'(?:已(?:登记|记录)的|(?:当前(?:成员|档案)?|该成员)的|我(?:的|有(?:哪些|什么))?)?(?:家族病史|家族史)(?:是什么|有哪些|有什么)?)(?:吗|呢)?')
 _FAMILY_NAMED_LOOKUP = re.compile(
     rf'(?:把|读出|列出)(?:我的?|本人(?:的)?)?(?:家族病史|家族史)(?:里|中)(?:的)?'
     rf'{_FAMILY_SUBJECT}(?:的)?(?:已)?(?:登记|记录)(?:的)?[^，。！？?；;]{{1,35}}名称(?:读出来|列出来)?')
@@ -241,9 +250,9 @@ def stated_family_subject(quote, relationship, name, *, aliases=None):
             r'(?:出生于?\d{4}(?:-\d{2}(?:-\d{2})?)?(?:年)?[，,]\s*)?(?:他|她)(?:有|患有|得过)', leading):
         return True
     return bool(re.fullmatch(
-        r'(?:(?:在医院|在|于|曾经|曾|以前|去年|今年|目前|现在|被|医生|就诊后|最近|经|一直|长期)'
+        r'(?:(?:在医院|在|于|曾经|曾|以前|几年前|前几年|早年|早些年|多年前|年轻时|小时候|去年|今年|目前|现在|被|医生|就诊后|最近|经|一直|长期)'
         r'|(?:\d{4}(?:-\d{2}(?:-\d{2})?)?年?)|\s)*'
-        r'(?:已经|已)?(?:有|患有?|患过|得过|得了|发生过?|确诊(?:为|患有)?|诊断(?:为|患有)?|查出)\s*[“「]?', leading))
+        r'(?:已经|已)?(?:有|患有?|患过|得过|得了|发生过?|确诊(?:过|为|患有)?|诊断(?:过|为|患有)?|查出(?:过)?)\s*[“「]?', leading))
 
 
 def explicit_family_diagnosis_date(quote, stamp):
@@ -257,8 +266,17 @@ def family_statement_date(excerpt, quote, candidate):
     if quote not in excerpt:
         return None
     statement = _SENTENCE_END.split(quote, maxsplit=1)[0]
-    if not stated_family_subject(statement, candidate.relationship, candidate.name) or not is_assertion(excerpt, statement):
-        return None
+    if not (stated_family_subject(statement, candidate.relationship, candidate.name) and is_assertion(excerpt, statement)):
+        narrowed = [
+            clause for clause in family_statement_clauses(statement)
+            if clause != statement and candidate.name in clause
+            and stated_family_subject(clause, candidate.relationship, candidate.name)
+            and is_assertion(excerpt, clause)
+        ]
+        if len(narrowed) != 1:
+            return None
+        statement = narrowed[0]
+        quote = statement
     dates = {stamp for stamp in _ISO_DATE.findall(statement) if explicit_family_diagnosis_date(statement, stamp)}
     if len(dates) != 1:
         return (quote, None) if is_assertion(excerpt, quote) else None
@@ -408,8 +426,13 @@ def body_bytes(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
 
 
-def assemble_context(rows, request, today: date):
+def assemble_context(rows, request, today: date, *, self_profile: bool | None = None):
     query = health_facts.comparable_name(request.query)
+    allow_implicit_family = (
+        (self_profile is not False)
+        and requests_personal_context(request.query)
+        and is_personal_risk_consultation(request.query)
+    )
     eligible = []
     for row in rows:
         kind, data = row['kind'], row['data']
@@ -419,13 +442,15 @@ def assemble_context(rows, request, today: date):
         exact = bool(name and name in query)
         subject_query = query.replace(name, '', 1) if exact else query
         family_query = any(term in subject_query for term in TERMS['family_history'])
-        if kind == 'family_history' and not (request.kinds or family_query):
+        implicit_topic = bool(kind == 'family_history' and allow_implicit_family
+                              and (exact or clinical_topic_matches(request.query, name)))
+        if kind == 'family_history' and not (request.kinds or family_query or implicit_topic):
             continue
         if (row['confirmation'] != 'confirmed' or health_facts.is_expired(data, today)
                 or (row['record_type'] == 'actual_use' and data.get('status') == 'stopped'
                     and not any(term in query for term in ('停药', '停用', '历来', '历史', '曾经')))):
             continue
-        general = any(term in subject_query for term in TERMS[kind])
+        general = any(term in subject_query for term in TERMS[kind]) or implicit_topic
         if kind == 'history' and family_query:
             general = False
         if exact or general:
@@ -452,41 +477,183 @@ def extraction_fingerprint(excerpt):
     return fingerprint(excerpt)
 
 
-_PERSONAL_CONTEXT = re.compile(
-    r'(?:我(?:的|自己|本人|家|爸|妈|父|母|曾|以前|过去|一直|长期|目前|现在|在用|用过|服用|有过|患过|有哪些|有没有)|'
-    r'本人|当前成员|该成员|(?:结合|根据|参照|查(?:阅|看)?)(?:我|档案|历史|过去|已核对)|对我(?:的|有|会|意味)|'
-    r'我该|我需要|我的情况|我(?:还|改|是否)|档案|跨会话|自己的[^，。？]{0,12}病史|(?:当前|以前|过去)的?[^，。？]{0,18}记录)')
-_HEALTH_CONTEXT_TOPIC = re.compile(r'病|诊|健康|医学|药|过敏|家族史|风险|患|作息|就医|体检|运动|血压|血糖|血脂|功能|'
-                                 r'服用|在用|在吃|剂量|用量|停用|暂停|肝酶|障碍')
+PROFILE_ROLES = {
+    '父亲': ('父亲', '爸爸', '爸'),
+    '母亲': ('母亲', '妈妈', '妈'),
+    '配偶': ('配偶', '丈夫', '妻子', '爱人', '先生', '太太', '老公', '老婆'),
+    '子女': ('子女', '孩子', '儿子', '女儿'),
+    '祖辈': ('祖父', '祖母', '外祖父', '外祖母', '爷爷', '奶奶', '外公', '外婆'),
+    '兄弟姐妹': ('哥哥', '姐姐', '弟弟', '妹妹', '兄弟', '姐妹'),
+    '其他亲属': ('叔叔', '阿姨', '舅舅', '姑姑', '亲属'),
+}
+_EXPLICIT_CURRENT_MEMBER = re.compile(r'当前成员|该成员|这位(?:成员|家人|患者)|这(?:个|份)(?:健康)?档案')
+_FIRST_PERSON_OWNERSHIP = re.compile(
+    r'(?:我(?:的|自己|本人|家|爸|妈|父|母|曾|以前|过去|一直|长期|目前|现在|在用|用过|服用|有过|患过|有哪些|有没有|'
+    r'以后|平时|日常|将来|容易|会不会|会|要注意|该|需要|还|改|是否)|'
+    r'本人|像我(?:这样|这种)|就我(?:个人|自己)?(?:的)?情况|从我(?:的)?情况|'
+    r'(?:结合|根据|参照|查(?:阅|看)?)(?:我|自己|本人|档案|历史|过去|已核对)|对我(?:的|有|会|意味|来说|而言)|'
+    r'自己的[^，。？]{0,12}病史|(?:当前|以前|过去)的?[^，。？]{0,18}记录)')
+_PERSONAL_CONTEXT = re.compile(rf'(?:{_FIRST_PERSON_OWNERSHIP.pattern}|{_EXPLICIT_CURRENT_MEMBER.pattern}|档案|跨会话)')
+_COREFERENCE_FOLLOWUP = re.compile(
+    r'(?:这(?:个|种|类|项|方面|块)(?:问题|病|疾病|情况|隐患|风险|指标)?|该(?:问题|疾病|病)|上述(?:问题|疾病|情况)|'
+    r'(?:以后|将来|平时)(?:我|自己)?(?:是不是)?(?:也)?(?:容易|会不会|更易)(?:得|患|出现|遗传)|'
+    r'那(?:结合|根据|像)?(?:我|自己|本人|当前成员|该成员))')
+_COMPARABILITY_ONLY = re.compile(
+    r'(?:同一(?:条)?趋势|连成.{0,6}趋势|能(?:不能|否)?(?:按同一|直接)?比较|'
+    r'与上次.{0,12}相比.{0,12}能(?:判断|说明|看出)|两次.{0,14}(?:条件|口径))')
+_RECORD_DISPUTE_ONLY = re.compile(r'(?:能作为就诊资料吗|来源说法相反|从哪里来|什么时间登记|是不是一回事)')
+_RISK_SUSCEPTIBILITY_CUES = re.compile(
+    r'(?:风险|隐患|易感|遗传|概率|几率|可能性|高危|易患|倾向|苗头|'
+    r'会不会(?:也)?(?:得|患|有|出现|遗传)|容易(?:得|患|有|出现)|更容易(?:出现|得|患)|'
+    r'预防|防范|早筛|筛查|警惕|留意|重点(?:关注|注意|看|防)|特别(?:留意|注意|关注)|'
+    r'(?:需要|该|应该)(?:关注|注意|留意|预防|防范|筛查|警惕))')
+_PROFILE_ASSESSMENT_CUES = re.compile(
+    r'(?:(?:结合|根据|参照|从|就)(?:我|自己|本人|当前成员|该成员|这位成员)(?:自己)?(?:的)?'
+    r'(?:情况|健康情况|健康档案|档案|背景|身体情况)|像我(?:这样|这种))')
+
+
+def _build_clinical_domains():
+    group_seeds = {
+        '血糖': ('血糖', '葡萄糖', '空腹血糖', '糖化血红蛋白', '糖尿病', '1型糖尿病', '2型糖尿病',
+               '高血糖', '糖代谢', '控糖', '糖耐量', '胰岛素抵抗', '糖调节受损', 'ogtt'),
+        '血压': ('血压', '高血压', '原发性高血压', '收缩压', '舒张压', '降压'),
+        '血脂': ('血脂', '胆固醇', '甘油三酯', '高脂血症', '血脂异常', '高胆固醇', '脂蛋白', '载脂蛋白'),
+        '肝功能': ('肝功能', '转氨酶', '肝酶', '脂肪肝', '肝病', '肝硬化', '胆红素'),
+        '肾功能': ('肾功能', '肌酐', '肾小球滤过率', '肾病', '慢性肾病', '肾结石'),
+        '甲状腺功能': ('甲状腺', '甲功', '甲亢', '甲减', '甲状腺功能减退', '甲状腺功能亢进'),
+        '心肌标志物': ('心血管', '心脏', '冠心病', '冠状动脉', '心绞痛', '心肌梗死', '心梗',
+                  '动脉粥样硬化', '心房颤动', '房颤', '心肌', 'ascvd'),
+    }
+    domains = []
+    for group, seeds in group_seeds.items():
+        terms = set(map(health_facts.comparable_name, seeds))
+        for code, info in CATALOG.items():
+            if info.get('group') == group and code != 'ua':
+                terms.add(health_facts.comparable_name(code))
+                terms.add(health_facts.comparable_name(info['name']))
+                for alias in INDICATOR_TERMS.get(code, ()):
+                    terms.add(health_facts.comparable_name(alias))
+        domains.append(tuple(sorted(t for t in terms if len(t) >= 2)))
+    extra_domains = (
+        ('脑卒中', '脑梗', '脑梗死', '脑出血', '中风', '脑血管'),
+        ('痛风', '尿酸', '高尿酸', '高尿酸血症', '嘌呤', 'ua'),
+        ('胆囊', '胆结石', '胆囊炎', '胆道'),
+        ('哮喘', '支气管哮喘', '气喘', '慢阻肺', '慢性阻塞性肺'),
+        ('胃炎', '慢性胃炎', '糜烂性胃炎', '胃溃疡', '消化性溃疡', '胃癌'),
+        ('乳腺', '乳腺癌', '乳腺肿瘤', '乳腺结节'),
+        ('青光眼', '眼压', '视神经', '眼底'),
+        ('偏头痛', '神经性头痛'),
+        ('帕金森', '帕金森病'),
+    )
+    for extra in extra_domains:
+        domains.append(tuple(sorted({health_facts.comparable_name(t) for t in extra if len(t) >= 2})))
+    return tuple(domains)
+
+
+_FACT_TOPICS = _build_clinical_domains()
+_ALL_CLINICAL_TERMS = frozenset(term for group in _FACT_TOPICS for term in group)
+_UNRELATED_ANATOMY = re.compile(r'膝|关节|爬楼|楼梯|腰椎|颈椎|骨折|扭伤|牙痛|耳鸣|听力|感冒|发烧|皮疹')
+_HEALTH_CONTEXT_TOPIC = re.compile(
+    r'病|诊|健康|医学|药|过敏|家族史|风险|隐患|预防|防范|筛查|遗传|易感|患|作息|就医|体检|运动|'
+    r'血压|血糖|控糖|代谢|血脂|胆固醇|心血管|心脏|脑血管|中风|痛风|尿酸|甲状腺|甲功|肝|肾|胆|胃|乳腺|眼|哮喘|'
+    r'功能|服用|在用|在吃|剂量|用量|停用|暂停|肝酶|障碍')
 _CURRENT_MEDICATION = re.compile(r'实际用药|正在(?:用药|服用)|当前用药|长期用药|(?:我的|本人|该成员)(?:实际|目前|现在|正在)?(?:用药|服药)|用了哪些药')
 _PAST_MEDICATION = re.compile(r'停用|停药|暂停|从前|曾(?:经)?用|(?:用药|服药)(?:记录|历史)|历史(?:处方|用药|服药)')
-_FACT_TOPICS = (
-    ('血糖', '葡萄糖', '糖尿病', '糖化血红蛋白', 'hba1c'),
-    ('血压', '高血压', '收缩压', '舒张压'),
-    ('血脂', '胆固醇', 'ldl', 'ldlc', '甘油三酯', '高脂血症'),
-    ('甲状腺', '甲功', 'tsh', '甲亢', '甲减'),
-    ('肾功能', '肌酐', 'egfr', '肾病'),
-    ('肝功能', '转氨酶', '脂肪肝', '肝酶'),
-)
 _MODEL_SECTIONS = {
     'history': {'history', 'family_history', 'event'}, 'medication': {'medication', 'allergy'},
     'preference': {'habit'},
 }
 _HABIT_INTERESTS = (('运动', '活动', '步行', '锻炼', '散步', '短走'), ('睡眠', '作息', '夜班', '轮班'),
-                    ('饮食', '食物', '吃饭'), ('喝水', '饮水', '补水'), ('膝', '楼梯', '上下楼', '爬楼'))
+                    ('饮食', '食物', '吃饭', '少油', '清淡', '控糖'), ('喝水', '饮水', '补水'), ('膝', '楼梯', '上下楼', '爬楼'))
 _RECORD_ENTRY = re.compile(r'(?:我|本人)(?:已)?(?:把[^，。；？！]{1,40})?(?:登记|填报|录入)(?:过|的|了|为)')
+_RISK_PROTOTYPES = (
+    '结合我的个人情况，我以后得这种病的健康风险大吗',
+    '我平时需要预防和筛查这方面的疾病隐患吗',
+    '像我这样以后是不是更容易出现这类健康问题',
+)
+_TECHNICAL_PROTOTYPES = (
+    '两次不同测量条件下的化验指标能不能按同一条趋势比较',
+    '档案里这条既有记录的来源和登记时间是什么',
+)
 
 
-def requests_personal_context(question):
-    explicit_archive = re.search(r'(?:我的?|本人)(?:健康)?档案(?:中|里|上)?(?:的|记录|写)', question)
+@lru_cache(maxsize=256)
+def _cached_vector(text: str):
+    vectors = knowledge._vector_queries((text,))
+    return vectors[0] if vectors else None
+
+
+def _cosine(left, right) -> float:
+    if left is None or right is None:
+        return 0.0
+    denom = float((left @ left) ** 0.5 * (right @ right) ** 0.5)
+    return float(left @ right) / denom if denom > 0 else 0.0
+
+
+def _has_clinical_domain(normalized_text: str) -> bool:
+    return any(term in normalized_text for term in _ALL_CLINICAL_TERMS)
+
+
+def _effective_topic_text(question: str, prior_questions=()) -> str:
+    normalized = health_facts.comparable_name(question)
+    if _has_clinical_domain(normalized) or not prior_questions:
+        return question
+    if _COREFERENCE_FOLLOWUP.search(question) or _PROFILE_ASSESSMENT_CUES.search(question):
+        for prior in reversed(tuple(prior_questions)):
+            if _has_clinical_domain(health_facts.comparable_name(prior)):
+                return f'{question}（前文主题：{prior}）'
+    return question
+
+
+def requests_personal_context(question, *, prior_questions=()):
+    explicit_archive = re.search(r'(?:我的?|本人|当前成员|该成员|这位成员)(?:健康)?档案(?:中|里|上)?(?:的|记录|写)?', question)
     authored_record = _RECORD_ENTRY.search(question)
     ownership = _PERSONAL_CONTEXT.search(question) or authored_record or re.search(r'家族(?:病)?史|亲属病史|家族里', question)
-    return bool((_HEALTH_CONTEXT_TOPIC.search(question) or explicit_archive
+    combined = _effective_topic_text(question, prior_questions)
+    has_topic = bool(_HEALTH_CONTEXT_TOPIC.search(combined) or _has_clinical_domain(health_facts.comparable_name(combined)))
+    return bool((has_topic or explicit_archive
                  or (authored_record and medication_plan_requested(question))) and ownership)
+
+
+def is_personal_risk_consultation(question: str, *, prior_questions=()) -> bool:
+    if _COMPARABILITY_ONLY.search(question) and not re.search(r'遗传|家族|预防|防范|隐患|易感', question):
+        return False
+    if _RECORD_DISPUTE_ONLY.search(question) and not _RISK_SUSCEPTIBILITY_CUES.search(question):
+        return False
+    if _RISK_SUSCEPTIBILITY_CUES.search(question):
+        return True
+    if _PROFILE_ASSESSMENT_CUES.search(question) and re.search(r'注意|关注|留意|小心|防|查|评估|隐患|影响|管理|建议|提示', question):
+        return True
+    combined = _effective_topic_text(question, prior_questions)
+    if not (_PERSONAL_CONTEXT.search(question) and (_HEALTH_CONTEXT_TOPIC.search(combined)
+                                                    or _has_clinical_domain(health_facts.comparable_name(combined)))):
+        return False
+    if knowledge._embedding_model is None and knowledge._embedding_error:
+        return False
+    q_vec = _cached_vector(combined[:240])
+    if q_vec is None:
+        return False
+    pos = max(_cosine(q_vec, _cached_vector(proto)) for proto in _RISK_PROTOTYPES)
+    neg = max(_cosine(q_vec, _cached_vector(proto)) for proto in _TECHNICAL_PROTOTYPES)
+    return pos >= 0.74 and (pos - neg) >= 0.06
 
 
 def _same_topic(question, name, topics):
     return any(any(term in question for term in terms) and any(term in name for term in terms) for terms in topics)
+
+
+def clinical_topic_matches(question_text: str, normalized_fact_name: str) -> bool:
+    normalized_query = health_facts.comparable_name(question_text)
+    if _same_topic(normalized_query, normalized_fact_name, _FACT_TOPICS):
+        return True
+    if _has_clinical_domain(normalized_query) or _UNRELATED_ANATOMY.search(question_text):
+        return False
+    stripped = re.sub(r'结合|根据|我的|本人|当前成员|该成员|健康档案|档案|情况|平时|日常|以后|需要|注意|关注|留意|防范|预防|风险|隐患|什么|哪些|吗|呢|[，。？！、\s]', '', question_text)
+    if len(stripped) < 2 or (knowledge._embedding_model is None and knowledge._embedding_error):
+        return False
+    focus_vec = _cached_vector(f'{stripped}相关疾病与健康问题')
+    fact_vec = _cached_vector(f'{normalized_fact_name}相关疾病与健康问题')
+    return _cosine(focus_vec, fact_vec) >= 0.80
 
 
 def legacy_topic_matches(question, memory, priority_facts):
@@ -503,24 +670,90 @@ def selectable_model_fact(row):
     return (row.get('effective_state') == 'confirmed' and row['source_available'] and not row['conflicting_ids'])
 
 
-def model_context_rows(rows, question, *, sections=None, member_relation=None):
-    query = health_facts.comparable_name(question)
+def resolve_profile_role(member_relation: str | None) -> tuple[str | None, tuple[str, ...]]:
+    relation = (member_relation or '').strip()
+    if not relation or relation == '本人':
+        return None, ()
+    for role, aliases in PROFILE_ROLES.items():
+        if relation == role or relation in aliases:
+            return role, aliases
+    return relation, (relation,)
+
+
+def noteworthy_health_statement(question: str) -> bool:
+    """Detect clear first-person health statements worth offering in-chat archiving without spamming normal turns."""
+    text = question.strip()
+    if not text or _NOT_ASSERTED.search(text) or len(text) < 4:
+        return False
+    if re.search(r'[？?]\s*$', text) and not re.search(r'[。！!；;]', text):
+        return False
+    if family_health_statement(text):
+        return True
+    rel_terms = '|'.join(
+        re.escape(alias)
+        for aliases in _FAMILY.values()
+        for alias in aliases
+        if alias != '亲属'
+    )
+    rel_clause_re = re.compile(
+        rf'(?:我(?:的)?|本人(?:的)?|家里)?(?:{rel_terms})[^，,。.!！？?；;\r\n]{{0,12}}'
+        r'(?:患有|患过|查出(?:过)?|确诊(?:为|过)?|得过|得了|发生过)'
+        r'[^，,。.!！？?；;\r\n]{1,24}'
+    )
+    for sentence in _SENTENCE_END.split(text):
+        sentence = sentence.strip()
+        if not sentence or sentence.endswith(('？', '?')):
+            continue
+        for sub in re.split(r'[，,；;：:]', sentence):
+            sub = sub.strip()
+            if not sub:
+                continue
+            if rel_clause_re.search(sub) and is_assertion(text, sub):
+                return True
+            cleaned = _CONTRAST.sub('', sub)
+            if not _OWN_STATEMENT.match(cleaned) or not is_assertion(text, sub, denial=bool(_SELF_DENIAL.match(cleaned))):
+                continue
+            if re.search(
+                r'(?:确诊|查出|患(?:有|过)|得过|从未得过|没得过|对.{1,16}(?:过敏|不耐受)|'
+                r'(?:正在|在|长期|一直|每天|每晚|目前|现在)[^，,。.!！？?；;]{0,12}(?:服|吃|用)[^，,。.!！？?；;]{1,20}|'
+                r'暂停(?:服用|使用)?|停(?:用|服|药)|做过.{1,16}手术|'
+                r'(?:上夜班|轮班|倒班|睡眠时间不固定|长期失眠))',
+                cleaned,
+            ):
+                return True
+    return False
+
+
+def model_context_rows(rows, question, *, sections=None, member_relation=None, self_profile: bool | None = None,
+                       owner_session: bool = True, prior_questions=(), allow_implicit_family_risk: bool = False,
+                       explicit_member_bound: bool = False):
+    effective_text = _effective_topic_text(question, prior_questions)
+    query = health_facts.comparable_name(effective_text)
+    direct_query = health_facts.comparable_name(question)
     relative_question = question
-    active_profile = next((role for role, aliases in FAMILY_ROLES.items() if member_relation in aliases), None)
-    if active_profile:
-        active_names = '|'.join(map(re.escape, (*FAMILY_ROLES[active_profile], '爸' if active_profile == '父亲' else '妈')))
+    is_self = ((member_relation or '').strip() == '本人') if self_profile is None else bool(self_profile)
+    profile_role, role_aliases = resolve_profile_role(member_relation)
+    current_profile_named = False
+    if profile_role and role_aliases and owner_session:
+        active_names = '|'.join(map(re.escape, sorted(set(role_aliases), key=len, reverse=True)))
         profile_phrase = rf'(?:{active_names})(?:(?:自己|本人)(?:的(?:健康)?档案)?|的(?:健康)?档案)'
-        current_profile_named = re.search(profile_phrase, question)
+        current_profile_named = bool(re.search(profile_phrase, question))
         relative_question = re.sub(profile_phrase, '', relative_question)
         if current_profile_named:
             # A nested relation still describes a relative of the selected profile.
             relative_question = re.sub(rf'(?<![我你您他她])(?<![我你您他她]的)(?:{active_names})(?=的)', '', relative_question)
             relative_question = re.sub(r'(?:家里人|家人|家属|照护者)(?:帮忙|代为)?(?:转述|填报|登记|录入)', '', relative_question)
+    explicit_member_ref = bool(_EXPLICIT_CURRENT_MEMBER.search(question))
     relatives = {role for role, terms in _FAMILY.items() if role in relative_question
                  or any(term != '亲属' and term in relative_question for term in terms)}
     family_scope = bool(relatives or re.search(r'家族(?:病)?史|家里人|亲属病史|家族里', relative_question))
     own_scope = not family_scope or bool(re.search(
         r'我自己|我本人|我的(?:个人|既往|病史|疾病|用药|过敏)|我和|和我是不是|他自己|她自己', question))
+    implicit_family_risk = bool(
+        allow_implicit_family_risk and not family_scope and own_scope
+        and (explicit_member_bound or is_self or explicit_member_ref or current_profile_named)
+        and is_personal_risk_consultation(question, prior_questions=prior_questions)
+    )
     allowed = None if sections is None else set().union(*(_MODEL_SECTIONS.get(section, set()) for section in sections))
     medication_names = {name for row in rows if row['kind'] == 'medication'
                         and (name := health_facts.comparable_name(row['data'].get('name', ''))) and name in query}
@@ -536,21 +769,26 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None):
         if row['record_type'] == 'unknown':
             continue
         name = health_facts.comparable_name(data.get('name', ''))
-        exact = len(name) >= 2 and name in query
-        topic = _same_topic(query, name, _FACT_TOPICS)
+        exact = len(name) >= 2 and (name in direct_query or name in query)
+        topic = clinical_topic_matches(effective_text, name)
         if kind == 'family_history':
-            if not family_scope or (relatives and data.get('relationship') not in relatives):
+            if family_scope:
+                if relatives and data.get('relationship') not in relatives:
+                    continue
+                # A relationship group alone does not identify a specific grandparent or sibling.
+                narrow = {role: tuple(term for term in _FAMILY[role] if term in question)
+                          for role in relatives - {'父亲', '母亲'} if role not in question}
+                if '祖辈' in narrow:
+                    mentioned = set(_GRANDPARENT_WORD.findall(question))
+                    narrow['祖辈'] = tuple(term for pair in _GRANDPARENT_SYNONYMS if mentioned.intersection(pair) for term in pair)
+                if not recalled_relative_matches(row, narrow):
+                    continue
+                relevant = exact or topic or (not _has_clinical_domain(query)
+                                              and bool(re.search(r'家族(?:病)?史|(?:哪些|什么)病|家里人的病史', question)))
+            elif implicit_family_risk:
+                relevant = exact or topic
+            else:
                 continue
-            # A relationship group alone does not identify a specific grandparent or sibling.
-            narrow = {role: tuple(term for term in _FAMILY[role] if term in question)
-                      for role in relatives - {'父亲', '母亲'} if role not in question}
-            if '祖辈' in narrow:
-                mentioned = set(_GRANDPARENT_WORD.findall(question))
-                narrow['祖辈'] = tuple(term for pair in _GRANDPARENT_SYNONYMS if mentioned.intersection(pair) for term in pair)
-            if not recalled_relative_matches(row, narrow):
-                continue
-            relevant = exact or topic or (not any(term in query for group in _FACT_TOPICS for term in group)
-                                          and bool(re.search(r'家族(?:病)?史|(?:哪些|什么)病|家里人的病史', question)))
         elif not own_scope:
             continue
         elif kind == 'medication':
@@ -561,11 +799,11 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None):
                     (data.get('status') == 'active' and _CURRENT_MEDICATION.search(question))
                     or (_PAST_MEDICATION.search(question) and re.search(r'药|服用', question) and data.get('status') != 'active')))
         elif kind == 'allergy':
-            relevant = exact or bool(re.search(r'(?:我的|本人|该成员)(?:既往)?过敏(?:史|记录)|过敏原有哪些', question))
+            relevant = exact or bool(re.search(r'(?:我的|本人|该成员|当前成员)(?:既往)?过敏(?:史|记录)|过敏原有哪些', question))
         elif kind == 'habit':
             relevant = exact or _same_topic(query, name, _HABIT_INTERESTS)
         else:
-            relevant = exact or (kind == 'history' and _same_topic(history_query, name, _FACT_TOPICS))
+            relevant = exact or (kind == 'history' and clinical_topic_matches(history_query, name))
         if relevant:
-            matching.append((not exact, row))
-    return [row for _, row in sorted(matching, key=lambda result: result[0])]
+            matching.append((not exact, kind == 'family_history' and not family_scope, row))
+    return [row for _, _, row in sorted(matching, key=lambda result: (result[0], result[1]))]
