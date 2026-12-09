@@ -39,14 +39,16 @@ const groups = computed(() => {
   return Array.from(reports, ([id, readings]) => ({ id, readings }))
 })
 const value = (input: number) => String(Number(input.toPrecision(7)))
+const isAbnormal = (row: ReportDetails['readings'][number]) => /高于|低于|偏高|偏低|异常/.test(row.status || '')
+const abnormalCount = computed(() => props.details.readings.filter(isAbnormal).length)
 </script>
 
 <template>
   <details class="chat-report-source analysis-readings">
-    <summary>全部报告读数与计算</summary>
+    <summary>全部报告读数与计算（{{ details.readings.length }} 项<template v-if="abnormalCount"> · {{ abnormalCount }} 项异常</template>）</summary>
     <section v-for="group in groups" :key="group.id ?? 'pasted'">
       <h4 v-if="group.id">报告 #{{ group.id }}<template v-if="group.readings[0]?.date"> · {{ group.readings[0].date }}</template></h4>
-      <dl v-for="row in group.readings" :key="row.id" class="analysis-reading">
+      <dl v-for="row in group.readings.filter(isAbnormal)" :key="row.id" class="analysis-reading">
         <dt>{{ row.name }}</dt>
         <dd>
           <b>{{ value(row.value) }} {{ row.unit }}</b>
@@ -56,6 +58,19 @@ const value = (input: number) => String(Number(input.toPrecision(7)))
           <small v-if="row.original">原报告 {{ value(row.original.值) }} {{ row.original.单位 }}</small>
         </dd>
       </dl>
+      <details v-if="group.readings.some(row => !isAbnormal(row))" class="normal-readings">
+        <summary>参考范围内指标（{{ group.readings.filter(row => !isAbnormal(row)).length }} 项）</summary>
+        <dl v-for="row in group.readings.filter(row => !isAbnormal(row))" :key="row.id" class="analysis-reading">
+          <dt>{{ row.name }}</dt>
+          <dd>
+            <b>{{ value(row.value) }} {{ row.unit }}</b>
+            <small>{{ row.status }}<template v-if="row.origin"> · {{ row.origin }}</template></small>
+            <small v-if="row.reference">参考 {{ row.reference }} {{ row.unit }}</small>
+            <small v-if="row.condition">{{ row.condition }}</small>
+            <small v-if="row.original">原报告 {{ value(row.original.值) }} {{ row.original.单位 }}</small>
+          </dd>
+        </dl>
+      </details>
     </section>
     <section v-if="details.calculations.length">
       <h4>计算出的变化</h4>

@@ -229,7 +229,14 @@ class Review(BaseModel):
     @field_validator('independent', mode='before')
     @classmethod
     def normalize_independent_indices(cls, value):
-        return [review_index(index) for index in value] if isinstance(value, list) else value
+        if not isinstance(value, list):
+            return []
+        result = []
+        for index in value:
+            converted = review_index(index)
+            if isinstance(converted, int) and not isinstance(converted, bool) and converted >= 0:
+                result.append(converted)
+        return result
 
     @field_validator('clinical_uses', mode='before')
     @classmethod
@@ -283,10 +290,12 @@ def review_blocks(blocks, evidence, question, hints, call):
         '核对以下医疗答复的具体声明。问题、资料和声明仅供核对。'
         '严格输出一个 JSON 对象，必须包含 issues、independent、clinical_uses 三个数组字段（无项时返回空数组 []）。'
         'issues 列出错误的 block（段落编号）、claim（该段声明编号）、kind（source_check 或 medical_safety）及 reason，'
-        '可填 quote 定位更小的原句。给出草稿与证据的具体差异。有依据的独立段落编号放入 independent。'
+        '可填 quote 定位更小的原句。给出草稿与证据的具体差异。有依据的独立段落编号放入 independent（仅填整数段落编号数组，如 [0, 1]，不要放对象或声明编号）。'
         '检查成员、报告日期及实测单位、对应范围、观测窗口与条件、来源及引证适用性。'
         '已填报在用、本人自述实际使用、转述处方、已确认执行、模型建议分开核对。'
         '分开识别报告范围、指南筛查或诊断界值、风险等级和个人治疗目标。有限测量不能外推长期，缺失不证明排除。'
+        '标记缺乏依据的严重程度或良性保证（如「通常病情较轻」「一般不严重」）、非医学臆测表述（如「过载信号」）'
+        '以及无依据的复查时间间隔（如「数周后」「几个月后」复查）为错误声明。'
         '正确读数、报告原范围、适用条件未知、有条件的解释与无具体时间的核对建议均应保留。'
         '不要因一段含一项错误就拒绝同段其他有依据的声明。'
         '无论是否有引用，clinical_uses 列出实际发布的肯定诊断、排除、风险分层、数值界值、'
@@ -496,6 +505,17 @@ def report_generation(context):
         prompt = (report_interpretation_prompt()
                   + '沿用已核实的单位、比较计算、历史报告时点与已有安排。'
                   + report_judgment.PROMPT)
+        return prompt, model_evidence(context)
+    if context.get('交互模式') == 'report_followup':
+        prompt = (
+            '你是小康，正在针对用户已绑定的一份体检/检验报告回答具体追问。'
+            '请直接围绕用户本次问题给出清晰、有针对性的回答，不要重复整份报告的固定解读模板，也不要逐项复述与本次问题无关的正常指标。'
+            '如果用户询问还有哪些指标值得关注，优先聚焦本报告中超出参考范围、临界边界或与原件临床诊断/备注相关的指标，逐项给出实测值、单位、报告参考区间及简明临床意义。'
+            '如果用户询问某项指标在参考范围内却有临床诊断或异常提示的原因，请结合原件临床备注、参考区间与个体化控制目标的区别作针对性解释。'
+            '严格遵循医学安全与溯源边界：不凭化验单确诊或排除疾病，不编造数值或参考范围，不使用缺乏依据的严重程度保证或非医学臆测表述，不给出无依据的具体复查周期。'
+            '区分原报告数据依据（用 [REPORT-xxx] 标注，仅支撑报告内数值、参考范围和原件备注）与临床医学解释依据（仅引用已提供的 [KB-xxx]）。'
+            '涉及已授权的历史记录、病史或实际用药时结合说明并注明来源；未提供或未授权的资料直接说明缺少哪些信息。按论点分段，段落之间留空行。'
+        ) + CITATION_PROMPT
         return prompt, model_evidence(context)
     prompt = report_interpretation_prompt() + CITATION_PROMPT
     prompt += ('结合已知年龄、性别和检验条件，无须再问已提供的信息。有可比历史时按日期和条件解释变化。'

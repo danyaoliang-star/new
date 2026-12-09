@@ -48,7 +48,16 @@ class ReportPage(BaseModel):
     dates: list[str] = Field(default_factory=list, max_length=12)
     age_years: int | None = Field(default=None, ge=0, le=120)
     sex: Literal['男', '女'] | None = None
+    clinical_note: str | None = Field(default=None, max_length=120)
     rows: list[ReportRow] = Field(max_length=180)
+
+    @field_validator('clinical_note', mode='before')
+    @classmethod
+    def normalize_clinical_note(cls, value):
+        if not isinstance(value, str):
+            return None
+        cleaned = ' '.join(value.split()).strip()
+        return cleaned[:120] if cleaned else None
 
     @field_validator('dates', mode='before')
     @classmethod
@@ -78,7 +87,8 @@ _INSTRUCTIONS = (
     '保留参考范围的上下界和比较符号；范围挨着高低箭头时只抄范围。名称相近的项目也必须分行照录。'
     '日期只抄录原图上可辨的报告、审核、检查、采样等业务日期和相应标签，不抄姓名、出生日期、身份证号或其他身份资料。'
     '只有清晰写明年龄和性别时才填 age_years（整数整岁）和 sex（男或女）；看不清时填 null，禁止推断。'
-    '格式：{"dates":["报告日期：2026-01-01"],"rows":[{"name":"检验项目原文","value":"1.23","unit":"原单位","reference":"原参考范围"}]}。'
+    '若报告表头清晰印有不含个人身份的临床诊断或检查项目提示（如“高脂血症”），可填 clinical_note，否则填 null。'
+    '格式：{"dates":["报告日期：2026-01-01"],"clinical_note":null,"rows":[{"name":"检验项目原文","value":"1.23","unit":"原单位","reference":"原参考范围"}]}。'
     '示例仅说明格式，切勿把示例值写进结果。没有可辨结果时返回空数组。'
 )
 
@@ -172,6 +182,8 @@ def recognize_report_with_vision(path, mime, key, authorize, *, gemini_model=Non
                 lines.append(f'年龄：{page.age_years} 岁')
             if page.sex:
                 lines.append(f'性别：{page.sex}')
+            if page.clinical_note:
+                lines.append(f'临床诊断/备注：{_cell(page.clinical_note)}')
             for row in page.rows:
                 name, value = _cell(row.name), _cell(row.value)
                 if name and re.fullmatch(r'[<>≤≥]?\s*\d+(?:\.\d+)?', value):

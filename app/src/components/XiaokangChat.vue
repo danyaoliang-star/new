@@ -6,6 +6,7 @@ import MarkdownMessage from './MarkdownMessage.vue'
 import MemoryExtraction from './MemoryExtraction.vue'
 import ReportAnalysisDetails from './ReportAnalysisDetails.vue'
 import type { ReportDetails } from './ReportAnalysisDetails.vue'
+import ReportReview from './ReportReview.vue'
 import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus } from 'lucide-vue-next'
 import type { MedicalReport } from './MedicalFolder.vue'
 import MemberAvatar from './MemberAvatar.vue'
@@ -94,7 +95,7 @@ const emit = defineEmits<{
 }>()
 const messages = ref<Message[]>([])
 function reportFailure(message: Message) {
-  if (message.role !== 'assistant' || message.mode !== 'archive') return
+  if (message.role !== 'assistant' || message.mode !== 'archive' || message.upload_receipt) return
   const local = message.content.startsWith('AI 解读未完成')
   if (message.analysis_status !== 'failed' && !local && !message.content.startsWith('以下是基础 OCR 结果，完整医学解读尚未生成。')) return
   const [body, reason] = message.content.split('\n\n医学解读未完成：')
@@ -276,7 +277,10 @@ function retryInterruptedSend() {
   const attempt = interruptedSend.value
   if (!attempt) return
   if (attempt.useAI) {
-    return requestReportAnalysis(attempt.content, attempt.reportIds, true)
+    return requestReportAnalysis(attempt.content, attempt.reportIds, true, {
+      includeHistory: attempt.choice?.includeHistory,
+      includeHealthContext: attempt.choice?.includeHealthContext,
+    })
   }
   return send(attempt.content, attempt.reportIds)
 }
@@ -299,13 +303,17 @@ function mentionsOcrError(question: string) {
   return /(?:OCR|识别|读数|提取|项目名|数值|数字|单位|小数点|参考范围|参考区间|这一项|那一项|这行|那行).{0,14}(?:错[了的]|错误|出错|有错|有误|不对|不准|错位|串行|串列|对不上|弄反)/i.test(question)
 }
 function focusedReportIds() {
-  for (const message of messages.value.slice(-12).reverse()) {
-    if (message.upload_receipt) continue
+  let uploadFallback: number[] = []
+  for (const message of messages.value.slice(-16).reverse()) {
     const ids = messageReportIds(message)
-    if (ids.length) return ids
-    if (message.role === 'assistant' && message.mode !== 'archive_hint' && !message.content.startsWith('我是小康，可以帮你查看家庭健康档案')) break
+    if (!ids.length) continue
+    if (message.upload_receipt) {
+      if (!uploadFallback.length) uploadFallback = ids
+      continue
+    }
+    return ids
   }
-  return []
+  return uploadFallback
 }
 function requestedCount(question: string) {
   const match = question.match(/(?<![第\d一二两三四五六七八九十])([1-9]\d*|[一二两三四五六七八九十])\s*[份个张]\s*(?:体检|检查|检验|化验)?\s*(?:报告|单|结果)/)
@@ -501,6 +509,83 @@ watch(() => [props.memberId, props.canRead, activeChat.value], () => {
   investigationDrafts.value = {}
 })
 const modelDestination = ref('')
+const visionOcrOptions = ref<{ destination: string; label: string }[]>([])
+const uploadWithOcr = ref(false)
+const uploadOcrDestination = ref('')
+const chatVisionReport = ref<MedicalReport | null>(null)
+const chatVisionDestination = ref('')
+const chatVisionBusy = ref(false)
+const chatVisionError = ref('')
+const chatVisionDialog = ref<HTMLDialogElement>()
+const reviewingReport = ref<MedicalReport | null>(null)
+const selectedUploadOcrLabel = computed(() =>
+  visionOcrOptions.value.find(o => o.destination === uploadOcrDestination.value)?.label || visionOcrOptions.value[0]?.label || '云端')
+const analyzedReportIds = computed(() => new Set(
+  messages.value
+    .filter(m => m.role === 'assistant' && m.mode === 'model' && !m.analysis_stale)
+    .flatMap(m => sourceReportIds(m)),
+))
+function isAbnormalFlag(flag?: string) {
+  return /高于|低于|偏高|偏低|异常/.test(flag || '')
+}
+function reportCardState(report: MedicalReport) {
+  if (['queued', 'processing', 'analyzing'].includes(report.ocr_status) || ['queued', 'processing'].includes(report.vision_ocr_status || '')) {
+    return { label: report.ocr_status === 'queued' ? '正在排队识别' : '正在云端识别', tone: 'pending' }
+  }
+  if (report.ocr_status === 'done' && analyzedReportIds.value.has(report.id)) {
+    return { label: report.status === '已确认入档' ? '已核对 · 已完成解读' : '已完成医学解读', tone: 'done' }
+  }
+  if (report.status === '已确认入档') return { label: '已核对入档', tone: 'done' }
+  if (report.ocr_status === 'done') return { label: '识别完成 · 待核对', tone: 'done' }
+  if (report.vision_ocr_status === 'failed') return { label: '识别失败 · 原件已保留', tone: 'failed' }
+  return { label: '原件已归档 · 待识别', tone: 'pending' }
+}
+async function openChatVisionOcr(report: MedicalReport) {
+  if (chatVisionBusy.value || !props.canWrite || !visionOcrOptions.value.length) return
+  chatVisionReport.value = report
+  chatVisionDestination.value = visionOcrOptions.value[0]?.destination || ''
+  chatVisionError.value = ''
+  await nextTick()
+  chatVisionDialog.value?.showModal()
+}
+function closeChatVisionOcr() {
+  if (chatVisionBusy.value) return
+  chatVisionDialog.value?.close()
+  chatVisionReport.value = null
+  chatVisionError.value = ''
+}
+async function confirmChatVisionOcr() {
+  const target = chatVisionReport.value
+  if (!target || !chatVisionDestination.value || chatVisionBusy.value || !props.canWrite) return
+  const member = props.memberId
+  chatVisionBusy.value = true
+  chatVisionError.value = ''
+  try {
+    await props.request(`/members/${member}/reports/${target.id}/vision-ocr`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true, destination: chatVisionDestination.value, revision: target.revision }),
+    })
+    if (member !== props.memberId) return
+    chatVisionDialog.value?.close()
+    chatVisionReport.value = null
+    emit('uploaded')
+  } catch (e) {
+    if (member === props.memberId) chatVisionError.value = (e as Error).message
+  } finally {
+    chatVisionBusy.value = false
+  }
+}
+function openInlineReview(report: MedicalReport) {
+  reviewingReport.value = report
+}
+function onInlineReviewSaved() {
+  emit('uploaded')
+}
+function onInlineReviewAnalyze(reportId: number) {
+  reviewingReport.value = null
+  emit('uploaded')
+  void requestReportAnalysis('请解读这份报告的主要发现，并结合异常指标给出后续建议。', [reportId], true)
+}
 const agentFeatures = ref<Record<ReportSkill, boolean>>({ 'compare-reports': true, 'prepare-followup': true })
 const modelLabel = ref('AI')
 type ReplyMode = 'ai' | 'local'
@@ -696,12 +781,21 @@ function submitPrompt(question = input.value) {
   }
   if (replyMode.value === 'local') return send(text, selected)
   const shortAnalysis = /^(?:请|能不能|可以|麻烦)?(?:帮我|给我|帮忙)?(?:再|继续|接着)?(?:(?:分析|解读|解释|解一下|看一看|看看|看)(?:一下|下)?(?:这份|这张|这个|这次)?(?:吧|吗)?|(?:这份|这张|这个|这次|上面这份)(?:呢|报告呢)|有什么(?:问题|异常)|(?:严重|正常)吗)$/.test(text.replace(/[\s，。！？、；,.!?]+/g, ''))
-  const reportReference = /(?:这|那)(?:份|张)(?:报告|单)|刚上传|(?:上一|前一|第[一二三四五六七八九十\d]+)项|这(?:项|次|个结果|些指标|和.{0,16}有(?:什么)?关系)|刚才的(?:数值|指标|结果)/.test(text)
-  const linked = shortAnalysis || reportReference ? focusedReportIds() : []
+  const synthesisQuestion = !isFamilyHistoryStatement(text)
+    && /(?:之前|以前|历史|历次|过往).{0,10}(?:报告|体检|化验|检查)|(?:结合|综合).{0,20}(?:报告|体检|用药|病史|记录)|(?:血脂|肝功能|血糖|血压|肾功能|指标).{0,8}(?:变化|趋势)/.test(text)
+    && /分析|解读|变化|趋势|评估|看看|总结|结合|综合/.test(text)
+  const reportReference = /(?:这|那)(?:份|张)(?:报告|单)|刚上传|(?:上一|前一|第[一二三四五六七八九十\d]+)项|这(?:项|次|个结果|些指标|和.{0,16}有(?:什么)?关系)|刚才的(?:数值|指标|结果)|报告.{0,12}(?:写|提示|显示|注明|标|说)/.test(text)
+  const focused = focusedReportIds()
+  const reportFollowup = focused.length > 0 && !synthesisQuestion && !isFamilyHistoryStatement(text)
+    && /(?:偏高|偏低|异常|升高|降低|超出|参考范围|参考区间|指标|血脂|血糖|胆固醇|转氨酶|肌酐|尿酸|需要吃药|要不要吃药|怎么(?:调|改善|控制|降|办)|复查|严重|原因|为什么|为何|怎么会|什么意思|饮食|运动)/.test(text)
+  const linked = shortAnalysis || reportReference || reportFollowup ? focused : []
   const ids = selected.length ? selected : linked
   const eligible = ids.every(id => props.reports.some(report => report.id === id && report.ocr_status === 'done'))
   if (mentionsOcrError(text)) return send(text, eligible ? ids : [])
   if (!eligible) return send(text, [])
+  if (synthesisQuestion && !selected.length) {
+    return requestReportAnalysis(text, [], true, { includeHistory: true, includeHealthContext: true })
+  }
   const reportQuestion = /报告|化验单|检查单|检验单|体检|化验结果/.test(text) && /分析|解读|看|异常|严重|解一下|意思|比较|对比/.test(text)
   const count = reportQuestion ? requestedCount(text) : null
   const clinicalMemoryQuestion = /风险|影响|原因|一起(?:用|吃)|相互作用|怎么(?:用|吃|治|预防)|是否需要|怎么理解|说明什么/.test(text)
@@ -980,6 +1074,7 @@ function clearPendingFiles() {
   for (const { url } of pendingFiles.value) URL.revokeObjectURL(url)
   pendingFiles.value = []
   pendingUpload = undefined
+  uploadWithOcr.value = false
 }
 function chooseAttachments(event: Event) {
   const target = event.target as HTMLInputElement
@@ -1038,6 +1133,9 @@ async function sendAttachments() {
     for (const { file } of files) form.append('file', file)
     form.append('content', text)
     form.append('upload_token', pendingUpload.token)
+    if (uploadWithOcr.value && uploadOcrDestination.value && !hasLocalInstruction(text)) {
+      form.append('ocr_destination', uploadOcrDestination.value)
+    }
     const result: { reports: (MedicalReport & { duplicate: boolean })[] } = await props.request(
       `/members/${member}/reports?source=chat&batch=true&conversation_id=${chatId}${task ? '&analysis=deferred' : ''}`,
       { method: 'POST', body: form },
@@ -1287,6 +1385,10 @@ async function refreshModelStatus() {
     agentFeatures.value = { 'compare-reports': status.agent_features?.['compare-reports'] !== false,
       'prepare-followup': status.agent_features?.['prepare-followup'] !== false }
     modelDestination.value = status.configured ? (status.memory_destination || '') : ''
+    visionOcrOptions.value = Array.isArray(status.vision_ocr_options) ? status.vision_ocr_options : []
+    if (visionOcrOptions.value.length && !visionOcrOptions.value.some(o => o.destination === uploadOcrDestination.value)) {
+      uploadOcrDestination.value = visionOcrOptions.value[0]!.destination
+    }
     modelLabel.value = /^deepseek/i.test(status.model || '') ? 'DeepSeek' : 'AI'
     modelStatus.value = modelDestination.value ? '' : 'AI 服务未配置，当前使用本地档案'
   } catch {
@@ -1386,7 +1488,7 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
               <MarkdownMessage :content="message.failure.details" :citations="citations(message)" @citation="showCitation(message.id, $event)" />
             </details>
           </div>
-          <div v-else-if="message.incomplete || message.auto_analysis ? !!message.content : !message.attachments?.length || (message.content && (isReportUpload(message) || !message.content.startsWith('上传报告「')))" class="chat-bubble"><MarkdownMessage v-if="message.role === 'assistant'" :content="message.content" :citations="citations(message)" @citation="showCitation(message.id, $event)" /><template v-else>{{ message.content }}</template></div>
+          <div v-else-if="!message.upload_receipt && (message.incomplete || message.auto_analysis ? !!message.content : !message.attachments?.length || (message.content && (isReportUpload(message) || !message.content.startsWith('上传报告「'))))" class="chat-bubble"><MarkdownMessage v-if="message.role === 'assistant'" :content="message.content" :citations="citations(message)" @citation="showCitation(message.id, $event)" /><template v-else>{{ message.content }}</template></div>
           <div v-if="message.auto_analysis" class="chat-interrupted" role="status">
             <span>{{ message.auto_analysis_note }}</span>
             <button v-if="analysisPending(message)" type="button" class="secondary" :disabled="!!updatingAnalysis" @click="changeAutomaticAnalysis(message, 'stop')">停止解读</button>
@@ -1544,26 +1646,79 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
             </div>
           </form>
           <div v-if="message.role === 'user' && !isReportUpload(message) && (message.report_ids?.length || 0) > 1" class="message-selected-reports"><span v-for="report in reports.filter(report => message.report_ids?.includes(report.id))" :key="report.id"><FileText :size="14" />{{ reportLabel(report) }}</span></div>
-          <div v-if="message.role === 'assistant' && (message.auto_analysis === 'blocked' || ['report_review', 'report_pending'].includes(message.mode || '')) && messageReportIds(message).length" class="report-task-actions">
+          <div v-if="message.role === 'assistant' && message.upload_receipt && messageReportIds(message).length" class="chat-report-card-list">
+            <section v-for="report in reports.filter(report => messageReportIds(message).includes(report.id))" :key="report.id" class="chat-report-card" :aria-label="'报告状态 · ' + reportLabel(report)">
+              <header class="chat-report-card-head">
+                <strong>{{ report.test_name ? reportTitle(report) : report.name }}</strong>
+                <span class="chat-report-badge" :class="reportCardState(report).tone">{{ reportCardState(report).label }}</span>
+              </header>
+              <p v-if="['queued', 'processing', 'analyzing'].includes(report.ocr_status) || ['queued', 'processing'].includes(report.vision_ocr_status || '')" role="status">
+                正在识别报告原件，识别完成后将自动刷新指标与操作入口…
+              </p>
+              <template v-else-if="report.ocr_status === 'done'">
+                <p>
+                  <template v-if="report.report_date">报告日期 {{ report.report_date }} · </template>
+                  已识别 {{ report.indicator_count ?? report.indicators?.length ?? 0 }} 项指标
+                  <template v-if="report.abnormal_indicators?.length">，其中 <strong>{{ report.abnormal_indicators.length }} 项超出参考范围</strong></template>
+                </p>
+                <ul v-if="report.abnormal_indicators?.length" class="chat-abnormal-list" aria-label="异常指标预览">
+                  <li v-for="(item, idx) in report.abnormal_indicators" :key="idx">
+                    {{ item.name }} {{ item.value }} {{ item.unit }}（{{ item.flag }}）
+                  </li>
+                </ul>
+                <p v-if="report.status !== '已确认入档'">未经核对的识别候选不会写入可信健康档案。</p>
+              </template>
+              <template v-else>
+                <p v-if="report.vision_ocr_status === 'failed' && (report.vision_ocr_error || report.ocr_error)" class="error" role="status">{{ report.vision_ocr_error || report.ocr_error }}</p>
+                <p>原件已安全保存，未写入可信健康档案。可直接发起云端识别或对照原件人工核对。</p>
+              </template>
+              <div class="chat-report-card-actions">
+                <template v-if="!['queued', 'processing', 'analyzing'].includes(report.ocr_status) && !['queued', 'processing'].includes(report.vision_ocr_status || '')">
+                  <button v-if="report.ocr_status === 'done' && report.status !== '已确认入档' && canWrite" type="button" class="primary" :disabled="sending || uploading" @click="openInlineReview(report)">核对指标并入档</button>
+                  <button v-if="report.ocr_status === 'done'" type="button" :class="report.status === '已确认入档' && !analyzedReportIds.has(report.id) ? 'primary' : 'secondary'" :disabled="sending || uploading || loading || !canRead"
+                    @click="requestReportAnalysis('请解读这份报告的主要发现，并结合异常指标给出后续建议。', [report.id], true)">{{ analyzedReportIds.has(report.id) ? '重新医学分析' : '开始医学分析' }}</button>
+                  <button v-if="report.status === '已确认入档'" type="button" class="secondary" :disabled="sending || uploading" @click="openInlineReview(report)">查看已核对指标</button>
+                  <button v-if="report.ocr_status === 'failed' && canWrite && visionOcrOptions.length" type="button" class="primary" :disabled="sending || uploading || chatVisionBusy" @click="openChatVisionOcr(report)">
+                    {{ report.vision_ocr_status === 'failed' ? '重试云端识别' : '云端识别原件' }}
+                  </button>
+                  <button v-if="report.ocr_status === 'failed' && canWrite" type="button" class="secondary" :disabled="sending || uploading" @click="openInlineReview(report)">对照原件人工核对</button>
+                  <button v-if="report.ocr_status === 'done' && canWrite && visionOcrOptions.length" type="button" class="text-link" :disabled="sending || uploading || chatVisionBusy" @click="openChatVisionOcr(report)">重新识别</button>
+                </template>
+                <a class="text-link" :href="`/api/v1/members/${memberId}/reports/${report.id}/file`" target="_blank" rel="noopener noreferrer">查看原件</a>
+              </div>
+            </section>
+          </div>
+          <div v-if="message.role === 'assistant' && !message.upload_receipt && (message.auto_analysis === 'blocked' || ['report_review', 'report_pending'].includes(message.mode || '')) && messageReportIds(message).length" class="report-task-actions">
             <button v-for="report in reports.filter(report => messageReportIds(message).includes(report.id))" :key="report.id" type="button" class="secondary" @click="emit('openReport', report.id)">
               <FileText :size="15" />{{ report.ocr_status === 'failed' && message.auto_analysis === 'blocked' ? (canWrite ? '查看原因并重试' : '查看识别状态') : message.mode === 'report_pending' && report.ocr_status !== 'done' && report.ocr_status !== 'failed' ? '查看识别进度' : message.mode !== 'report_review' ? '打开报告' : canWrite ? '核对报告' : '查看报告原件' }}{{ messageReportIds(message).length > 1 ? ` · ${reportLabel(report)}` : '' }}
             </button>
           </div>
-          <template v-else-if="!message.auto_analysis" v-for="sourceReportId in sourceReportIds(message)" :key="sourceReportId">
+          <template v-else-if="!message.auto_analysis && !message.upload_receipt && !(message.report_details && !message.analysis_stale)" v-for="sourceReportId in sourceReportIds(message)" :key="sourceReportId">
           <details v-if="message.role === 'assistant' && reports.some(report => report.id === sourceReportId)" :id="reportCitationTarget(message, sourceReportId)" class="chat-report-source" tabindex="-1" @toggle="loadReportSource($event, sourceReportId)">
             <summary>个人健康数据 · {{ reportLabel(reports.find(report => report.id === sourceReportId)!) }}</summary>
             <p v-if="sourceLoading[sourceReportId]" class="source-note">正在加载报告明细…</p>
             <p v-if="sourceErrors[sourceReportId]" class="source-note" role="status">{{ sourceErrors[sourceReportId] }}</p>
             <template v-for="report in reports.filter(report => report.id === sourceReportId).map(report => sourceReports[report.id] || report)" :key="report.id">
               <a :href="`/api/v1/members/${memberId}/reports/${report.id}/file`" target="_blank" rel="noopener noreferrer">查看报告原件</a>
-              <p v-if="report.indicators?.length" class="source-note">以下指标来自报告识别。</p>
-              <ul v-if="report.indicators?.length" class="source-indicators">
-                <li v-for="(item, index) in report.indicators" :key="index">
-                  <strong>{{ item.name }}</strong>
-                  <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
-                  <small>报告参考范围 {{ item.reference || '未识别' }}</small>
-                </li>
-              </ul>
+              <template v-if="report.indicators?.length">
+                <ul v-if="report.indicators.some(item => isAbnormalFlag(item.flag))" class="source-indicators">
+                  <li v-for="(item, index) in report.indicators.filter(item => isAbnormalFlag(item.flag))" :key="'abn-' + index">
+                    <strong>{{ item.name }}</strong>
+                    <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
+                    <small>报告参考范围 {{ item.reference || '未识别' }}</small>
+                  </li>
+                </ul>
+                <details v-if="report.indicators.some(item => !isAbnormalFlag(item.flag))" class="normal-readings">
+                  <summary>参考范围内指标（{{ report.indicators.filter(item => !isAbnormalFlag(item.flag)).length }} 项）</summary>
+                  <ul class="source-indicators">
+                    <li v-for="(item, index) in report.indicators.filter(item => !isAbnormalFlag(item.flag))" :key="'norm-' + index">
+                      <strong>{{ item.name }}</strong>
+                      <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
+                      <small>报告参考范围 {{ item.reference || '未识别' }}</small>
+                    </li>
+                  </ul>
+                </details>
+              </template>
               <p v-else class="source-note">指标明细请查看报告原件。</p>
             </template>
           </details>
@@ -1673,7 +1828,20 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
         <button v-else class="composer-plus" type="button" aria-label="打开快捷操作" @click="showTools = !showTools"><Plus :size="25" /></button>
       </form>
       <div v-if="pendingFiles.length" class="chat-upload-options">
-        <p id="chat-attachment-upload-note" class="assistant-mode">先归档原件。打开报告可人工核对，或单独确认发送给云端识别。</p>
+        <div v-if="visionOcrOptions.length" class="chat-upload-ocr-opt">
+          <label><input v-model="uploadWithOcr" type="checkbox">上传后立即使用 {{ selectedUploadOcrLabel }} 云端识别原件</label>
+          <details class="auth-details">
+            <summary>查看授权详情</summary>
+            <label v-if="visionOcrOptions.length > 1">识别服务
+              <select v-model="uploadOcrDestination">
+                <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}</option>
+              </select>
+            </label>
+            <p>接收地址：{{ uploadOcrDestination }}</p>
+            <p>勾选后将发送报告页面图片（PDF 会逐页转为图片）用于提取识别候选，原件可能含姓名与检验结果；未经核对不会写入可信健康档案。</p>
+          </details>
+        </div>
+        <p id="chat-attachment-upload-note" class="assistant-mode">{{ uploadWithOcr ? '将保存原件并立即发起云端识别，识别结果需核对后入档。' : '先归档原件。可在对话内发起云端识别或对照原件人工核对。' }}</p>
       </div>
       <div v-else-if="modelDestination" class="chat-send-mode">
         <div class="chat-mode-picker" role="group" aria-label="小康回复方式">
@@ -1785,6 +1953,39 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
         </div>
       </template>
     </dialog>
+    <dialog ref="chatVisionDialog" class="modal" aria-label="确认发送原件进行云端识别" @cancel.prevent="closeChatVisionOcr">
+      <template v-if="chatVisionReport">
+        <h2>确认发送原件进行云端识别</h2>
+        <p>{{ reportTitle(chatVisionReport) }} · {{ chatVisionReport.name }}</p>
+        <p>仅提取报告日期与指标候选；原件已保留，未经核对不会写入可信健康档案。</p>
+        <details class="auth-details">
+          <summary>查看授权详情</summary>
+          <label v-if="visionOcrOptions.length > 1">识别服务
+            <select v-model="chatVisionDestination" :disabled="chatVisionBusy">
+              <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}</option>
+            </select>
+          </label>
+          <p>接收地址：{{ chatVisionDestination }}</p>
+          <p>将发送报告页面图片（PDF 会逐页转为图片）。原图可能包含姓名及检验结果。</p>
+        </details>
+        <p v-if="chatVisionError" class="error" role="alert">{{ chatVisionError }}</p>
+        <div class="actions">
+          <button type="button" class="secondary" :disabled="chatVisionBusy" autofocus @click="closeChatVisionOcr">取消</button>
+          <button type="button" class="primary" :disabled="chatVisionBusy || !chatVisionDestination" @click="confirmChatVisionOcr">{{ chatVisionBusy ? '正在提交…' : '确认发送并识别' }}</button>
+        </div>
+      </template>
+    </dialog>
+    <ReportReview v-if="reviewingReport" :key="memberId + ':chat-review:' + reviewingReport.id"
+      :member-id="memberId" :member-name="memberName" :report-id="reviewingReport.id"
+      :report-name="reviewingReport.name" :mime="reviewingReport.mime" :can-write="canWrite" :can-plan="canSupervise"
+      :request="request"
+      @close="reviewingReport = null"
+      @saved="onInlineReviewSaved"
+      @analyze="onInlineReviewAnalyze(reviewingReport.id)"
+      @duplicate="reviewingReport = null; emit('openReport', $event)"
+      @trend="reviewingReport = null; emit('navigate', '慢病跟踪')"
+      @plan="reviewingReport = null; emit('navigate', '生活计划')"
+      @followup="reviewingReport = null; emit('openFollowups')" />
     <dialog ref="previewDialog" class="chat-image-dialog" aria-label="上传图片原图预览" @close="imagePreview = null" @click="($event.target === previewDialog) && previewDialog?.close()">
       <template v-if="imagePreview">
         <button class="image-preview-close" aria-label="关闭图片预览" autofocus @click="previewDialog?.close()"><X :size="24" /></button>

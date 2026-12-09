@@ -130,3 +130,17 @@
 .auth-details summary::before { content:'▸ '; }
 .auth-details[open] summary::before { content:'▾ '; }
 .auth-details p { margin:6px 0 0; line-height:1.5; overflow-wrap:anywhere; }
+.chat-report-card { display:grid; gap:8px; width:100%; max-width:100%; box-sizing:border-box; margin-top:4px; padding:12px 14px; border:1px solid #d9d6ef; border-radius:14px; background:#faf9ff; color:#1f1b45; text-align:left; font-size:13px; }
+.chat-report-card-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; }
+.chat-report-card-head strong { font-size:14px; color:#23204a; overflow-wrap:anywhere; }
+.chat-report-badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#ece9fb; color:#3d3478; }
+.chat-report-badge.done { background:#e6f6ee; color:#1c6b45; }
+.chat-report-badge.pending { background:#fff4e2; color:#8a5214; }
+.chat-report-badge.failed { background:#fdeceb; color:#9b2c2c; }
+.chat-report-card p { margin:0; line-height:1.5; color:#4f4a6b; overflow-wrap:anywhere; }
+.chat-abnormal-list { display:flex; flex-wrap:wrap; gap:6px; margin:0; padding:0; list-style:none; }
+.chat-abnormal-list li { padding:3px 8px; border-radius:8px; background:#fff1f0; border:1px solid #f5c6c2; color:#8f2424; font-size:12px; line-height:1.4; }
+.chat-report-card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.chat-report-card-actions button { min-height:36px; padding:6px 12px; font-size:13px; }
+.chat-upload-ocr-opt { display:grid; gap:6px; margin-top:4px; text-align:left; font-size:13px; }
+.chat-upload-ocr-opt label { display:flex; align-items:center; gap:7px; color:#2f2a57; }

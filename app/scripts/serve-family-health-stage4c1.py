@@ -17,18 +17,26 @@ import uvicorn
 from backend.database_config import configure_test_database
 
 
-def synthetic_report(day, ldl):
-    with Image.new('RGB', (800, 380), 'white') as image:
+def synthetic_report(day, ldl, liver=None):
+    with Image.new('RGB', (800, 460 if liver else 380), 'white') as image:
         pen = ImageDraw.Draw(image)
-        for y, line in zip((36, 95, 151, 215, 265), (
+        lines = [
             'SYNTHETIC LAB REPORT - NOT PATIENT DATA',
             f'Report date: {day}',
             'Analyte                           Result           Unit               Reference',
             f'LDL-C                              {ldl:.2f}             mmol/L         0.00-3.40',
             'HDL-C                              1.32             mmol/L         1.00-2.00',
-        )):
-            pen.text((34, y), line, fill='black', font_size=19)
-        pen.line((34, 188, 763, 188), fill='#567', width=2)
+        ]
+        if liver:
+            alt, ast, dbil = liver
+            lines.extend([
+                f'ALT                                {alt:.0f}               IU/L           9-50',
+                f'AST                                {ast:.0f}               IU/L           15-40',
+                f'DBIL                               {dbil:.1f}             μmol/L         1.7-6.8',
+            ])
+        for idx, line in enumerate(lines):
+            pen.text((34, 36 + idx * 48), line, fill='black', font_size=19)
+        pen.line((34, 170, 763, 170), fill='#567', width=2)
         buffer = io.BytesIO()
         image.save(buffer, 'PNG')
         return buffer.getvalue()
@@ -41,6 +49,7 @@ def seed_manual_data(health, destination):
             ('habit', 'barrier', {'name': '轮班', 'detail': '每周有不固定的夜班，白天休息，不适合固定打卡时段。'}),
             ('history', 'reported_history', {'name': '合成膝部旧伤', 'detail': '合成示例，仅本人自述。'}),
             ('family_history', 'family_condition', {'name': '早发冠心病', 'relationship': '母亲', 'occurred_on': '2019'}),
+            ('medication', 'actual_use', {'name': '阿托伐他汀', 'dose': '20 mg', 'frequency': '每晚一次', 'status': 'active', 'start_date': '2025-05-15'}),
         ):
             health.create_health_fact(
                 3,
@@ -82,26 +91,45 @@ def seed_manual_data(health, destination):
             db,
             account,
         )
-        for member_id, day, ldl, condition in (
-            (3, date(2025, 5, 11), 3.10, '空腹'),
-            (3, date(2025, 6, 11), 3.68, '空腹'),
-            (1, date(2025, 7, 11), 2.90, '空腹'),
+        for member_id, day, ldl, condition, liver in (
+            (3, date(2025, 5, 11), 3.10, '空腹', (42.0, 26.0, 5.2)),
+            (3, date(2025, 6, 11), 3.68, '空腹', (55.0, 30.0, 7.8)),
+            (1, date(2025, 7, 11), 2.90, '空腹', None),
         ):
-            original = synthetic_report(day, ldl)
-            item = (hashlib.sha256(original).hexdigest(), f'合成血脂-{day}.png', 'image/png', original)
+            original = synthetic_report(day, ldl, liver=liver)
+            label_prefix = '合成血脂肝功' if liver else '合成血脂'
+            item = (hashlib.sha256(original).hexdigest(), f'{label_prefix}-{day}.png', 'image/png', original)
             report, _ = health.store_report_upload(db, member_id, item, [])
             archive = db.get(health.ReportArchive, report.id)
             archive.ocr_status = 'done'
-            archive.ocr_text = f'报告日期：{day}\nLDL-C | {ldl:.2f} | mmol/L | 0.00-3.40\nHDL-C | 1.32 | mmol/L | 1.00-2.00'
+            ocr_lines = [
+                f'报告日期：{day}',
+                f'LDL-C | {ldl:.2f} | mmol/L | 0.00-3.40',
+                'HDL-C | 1.32 | mmol/L | 1.00-2.00',
+            ]
+            items = [
+                {'code': 'ldl', 'value': ldl, 'unit': 'mmol/L', 'condition': condition, 'ref_low': 0, 'ref_high': 3.4, 'source_index': 0},
+                {'code': 'hdl', 'value': 1.32, 'unit': 'mmol/L', 'condition': condition, 'ref_low': 1, 'ref_high': 2, 'source_index': 1},
+            ]
+            if liver:
+                alt, ast, dbil = liver
+                ocr_lines.extend([
+                    f'谷丙转氨酶 | {alt:.0f} | IU/L | 9-50',
+                    f'谷草转氨酶 | {ast:.0f} | IU/L | 15-40',
+                    f'直接胆红素 | {dbil:.1f} | μmol/L | 1.7-6.8',
+                ])
+                items.extend([
+                    {'code': 'alt', 'value': alt, 'unit': 'IU/L', 'condition': condition, 'ref_low': 9, 'ref_high': 50, 'source_index': 2},
+                    {'code': 'ast', 'value': ast, 'unit': 'IU/L', 'condition': condition, 'ref_low': 15, 'ref_high': 40, 'source_index': 3},
+                    {'code': 'dbil', 'value': dbil, 'unit': 'μmol/L', 'condition': condition, 'ref_low': 1.7, 'ref_high': 6.8, 'source_index': 4},
+                ])
+            archive.ocr_text = '\n'.join(ocr_lines)
             db.flush()
             health.save_report_confirmation(
                 member_id, report.id,
                 health.ReportConfirmationInput(
                     revision=archive.revision, report_date=day, confirmed=True,
-                    items=[
-                        {'code': 'ldl', 'value': ldl, 'unit': 'mmol/L', 'condition': condition, 'ref_low': 0, 'ref_high': 3.4, 'source_index': 0},
-                        {'code': 'hdl', 'value': 1.32, 'unit': 'mmol/L', 'condition': condition, 'ref_low': 1, 'ref_high': 2, 'source_index': 1},
-                    ],
+                    items=items,
                 ),
                 db, account,
             )

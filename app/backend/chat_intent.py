@@ -82,3 +82,76 @@ def family_statement_clauses(question):
     """Keep complete spans for candidate validation and leave their provenance intact."""
     return [part.strip() for part in _BOUNDARY.split(question) if part.strip()]
 
+
+_GENERIC_REPORT_INTERPRETATION = re.compile(
+    r'^(?:请|能不能|可以|麻烦)?(?:帮我|给我|帮忙)?(?:再|继续|接着)?'
+    r'(?:(?:综合)?(?:分析|解读|解释|解一下|看一看|看看|看)(?:一下|下)?'
+    r'(?:这|那|所选|最新|最近|刚才|上面)?(?:一份|一张|份|张|个|次|两份|几份)?'
+    r'(?:体检|检查|检验|化验)?(?:报告|单|结果)?(?:吧|吗|呢)?'
+    r'|(?:这|那|上面)(?:份|张|个|次)(?:体检|检查|检验|化验)?(?:报告|单)?(?:呢|怎么样|如何))$'
+)
+_REPORT_COMPARISON = re.compile(r'比较|对比|两次|两份|这俩|这两份|差值|差异|哪项.*变')
+_SYNTHESIS_SOURCE = re.compile(
+    r'(?:之前|以前|历史|历次|过往|近[几两三]次|多次).{0,10}(?:报告|体检|化验|检查|记录|指标)'
+    r'|(?:结合|综合|对照|联系).{0,24}(?:报告|体检|用药|服药|病史|家族史|记忆|档案|记录)'
+    r'|(?:血脂|肝功能|血糖|血压|肾功能|血常规|甲状腺|指标).{0,10}(?:变化|趋势|走势|波动|控制得|怎么样)'
+)
+_SYNTHESIS_ACTION = re.compile(r'分析|解读|变化|趋势|评估|看看|总结|结合|综合|解释|判断|建议|怎么样|如何|为什么')
+_PURE_METRIC_LOOKUP = re.compile(
+    r'^(?:请|帮我|给我|麻烦)?(?:查|查一下|查看|查询|列出|看看|告诉我|显示)'
+    r'(?:我|本人|当前)?(?:最近|近期|历史|上次|最新|所有|全部)?'
+    r'(?:一次|几次|\d+次)?(?:的)?'
+    r'(?:血压|血糖|血脂|肝功能|肾功能|血常规|指标|测量|读数|数值|记录)(?:是多少|有哪些|记录|数据|结果)?[？?。!！]?$'
+)
+
+
+def is_full_report_interpretation(question, *, report_count=1, default_question=''):
+    """Distinguish full-report interpretation/comparison from targeted follow-up Q&A."""
+    text = (question or '').strip()
+    if not text or (default_question and text == default_question):
+        return True
+    compact = re.sub(r'[\s，。！？、；,.!?]+', '', text)
+    if _GENERIC_REPORT_INTERPRETATION.fullmatch(compact):
+        return True
+    if report_count > 1 and _REPORT_COMPARISON.search(text):
+        return True
+    return False
+
+
+def is_comprehensive_synthesis_intent(question, *, has_explicit_reports=False, upload_help=False,
+                                      pasted_report=False, memory_request=False):
+    """Detect multi-source personalized synthesis requests (reports + history + meds + memory)."""
+    if has_explicit_reports or upload_help or pasted_report or memory_request:
+        return False
+    text = (question or '').strip()
+    if not text or _PURE_METRIC_LOOKUP.fullmatch(text):
+        return False
+    return bool(_SYNTHESIS_SOURCE.search(text) and _SYNTHESIS_ACTION.search(text))
+
+
+def classify_chat_task(question, *, has_explicit_reports=False, has_bound_report=False, report_count=0,
+                       pasted_report=False, memory_request=False, upload_help=False,
+                       followup_intent=None, knowledge_only=False, default_question=''):
+    """Classify the chat turn into one explicit routing category."""
+    if upload_help:
+        return 'upload_help'
+    if memory_request:
+        return 'memory'
+    if pasted_report:
+        return 'pasted_report'
+    if followup_intent == 'review':
+        return 'report_review'
+    if is_comprehensive_synthesis_intent(question, has_explicit_reports=has_explicit_reports,
+                                         upload_help=upload_help, pasted_report=pasted_report,
+                                         memory_request=memory_request):
+        return 'comprehensive_synthesis'
+    if has_explicit_reports or has_bound_report:
+        if followup_intent == 'analysis' or is_full_report_interpretation(
+                question, report_count=max(report_count, 1), default_question=default_question):
+            return 'report_interpretation'
+        return 'report_followup'
+    if knowledge_only:
+        return 'knowledge_only'
+    return 'deterministic_query'
+
+

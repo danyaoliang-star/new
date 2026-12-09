@@ -27,6 +27,8 @@ export type MedicalReport = {
   purge_block_reason?: string | null
   revision: number
   ocr_text?: string
+  indicator_count?: number
+  abnormal_indicators?: { name: string; value: string; unit: string; flag: string; reference: string }[]
   indicators?: { name: string; value: string; unit: string; reference: string; flag: string; source: string }[]
 }
 const props = defineProps<{
