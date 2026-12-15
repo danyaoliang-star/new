@@ -84,7 +84,23 @@ def monitoring_terms(text):
 
 
 def supported_monitoring(claim, evidence, source_ids, *, timing=None, conditional=False):
-    terms = monitoring_terms(claim if timing is None else timing)
+    raw_timing = claim if timing is None else timing
+    report_dates = {
+        r.get('报告日期') for r in (evidence.get('所选报告') or [evidence.get('当前报告', {})])
+        if r.get('报告日期')
+    }
+    if report_dates:
+        def _strip_report_date_ref(match):
+            m = re.match(r'(\d{4})[-/年\s]+(\d{1,2})[-/月\s]+(\d{1,2})', match.group(1))
+            if m and f'{int(m[1]):04d}-{int(m[2]):02d}-{int(m[3]):02d}' in report_dates:
+                return match.group(2)
+            return match.group(0)
+        raw_timing = re.sub(
+            rf'({_DATE.pattern})(\s*的?\s*(?:体检|检查|检验|化验)?(?:报告|化验单|检查单|结果))',
+            _strip_report_date_ref,
+            raw_timing,
+        )
+    terms = monitoring_terms(raw_timing)
     if not terms:
         return True
     sources = {item['id']: item for item in evidence.get('医学依据', ())}

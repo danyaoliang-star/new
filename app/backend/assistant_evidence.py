@@ -747,8 +747,19 @@ def report_claim_issue(claim, evidence, linked_ids, codes, previous=''):
             and (explicit_measurement
                  or (re.search(r'检测为|报告.{0,13}(?:显示|为)|数值(?:为|是)|水平(?:为|是)|(?:为|是)\s*\d', claim)
                      and not _REFERENCE_WORDS.search(claim)))):
-        if not measurement_numbers or (len(report_ids) == 1 and projected_dates
-                and not any(row.get('date') in projected_dates for _, row in measurement_numbers)):
+        derived_calc_match = bool(
+            re.search(r'非\s*(?:高密度脂蛋白胆固醇|HDL(?:[\s-]*C)?)|non[\s-]*HDL', claim, re.I)
+            and any(
+                matches_value({'code': 'tc', 'unit': calc.get('单位', 'mmol/L'), 'value': calc['计算值']},
+                              'value', num['value'], num['unit'], rounding_tolerance(num['value']))
+                for report in (evidence.get('所选报告') or [evidence.get('当前报告', {})])
+                if not report_ids or report.get('报告编号') in report_ids
+                for calc in report.get('计算指标', ()) if calc.get('计算值') is not None
+                for num in numbers
+            )
+        )
+        if not derived_calc_match and (not measurement_numbers or (len(report_ids) == 1 and projected_dates
+                and not any(row.get('date') in projected_dates for _, row in measurement_numbers))):
             return '该报告编号不能支持陈述的实测值、指标或检测日期'
     reference_claim = _REFERENCE_WORDS.search(claim)
     classes = [match for match in _CLASSIFIED_READING.finditer(claim)
@@ -763,7 +774,17 @@ def report_claim_issue(claim, evidence, linked_ids, codes, previous=''):
         return None
     # Match the classified reading, not a different value from another report in the same context.
     prior_value = list(_matching_numbers(rows, list(_SOURCE_NUMBER.finditer(previous)), 'value')) if not measurement_numbers else []
-    matching = [row for _, row in measurement_numbers or prior_value] or rows
+    unitless_rows = [row for row in rows if not row.get('unit')]
+    if measurement_numbers or prior_value:
+        seen_ids = set()
+        matching = []
+        for row in [row for _, row in (measurement_numbers or prior_value)] + unitless_rows:
+            key = (row.get('id'), row.get('name'))
+            if key not in seen_ids:
+                seen_ids.add(key)
+                matching.append(row)
+    else:
+        matching = rows
     applicable = clinical_applicability.publication_reviews(evidence, linked_ids, 'population_reference',
                                   measurements={row.get('id') for row in matching}) if matching else []
     lab_ranges = list(LAB_RANGE.finditer(claim))

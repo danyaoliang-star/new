@@ -425,6 +425,24 @@ class Stage4DReportQualityTests(unittest.TestCase):
             'report_interpretation',
         )
 
+    # 12. Regression guards for unitless A/G ratio, non-HDL-C report citation, and carrying report-dated sheet to doctor
+    def test_12_unitless_ag_nonhdl_and_report_date_visit_no_false_positives(self):
+        _, evidence, _, _ = _sample_context()
+        # 1) Unitless 白球比 2.2 (1.2-2.4) inside a multi-analyte liver summary must NOT false-trigger citation_issue
+        liver_summary = (
+            '肝功能指标均在参考范围内：总蛋白 67 g/L（参考范围 65–85 g/L）、白蛋白 46 g/L（参考范围 40–55 g/L）、'
+            '球蛋白 21 g/L（参考范围 20–40 g/L）、白球比 2.2（参考范围 1.2–2.4）[REPORT-001]。'
+        )
+        self.assertIsNone(citation_issue(liver_summary, evidence))
+
+        # 2) Citing [REPORT-001] on backend-calculated non-HDL-C 4.09 mmol/L must NOT false-trigger
+        nonhdl_line = '非HDL-C（计算值）为 4.09 mmol/L（由总胆固醇减去高密度脂蛋白胆固醇推导计算得出，非实验室直接实测，原报告未提供参考范围）[REPORT-001]。'
+        self.assertIsNone(citation_issue(nonhdl_line, evidence))
+
+        # 3) Advising to bring the existing 2025-12-08 report to a doctor must NOT be mistaken for a future scheduled visit date
+        visit_line = '建议携带这份2025年12月8日的体检报告 [REPORT-001]，前往心内科或全科医学科就诊评估。'
+        self.assertIsNone(citation_issue(visit_line, evidence))
+
 
 if __name__ == '__main__':
     unittest.main()
