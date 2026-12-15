@@ -9,12 +9,13 @@ import MemoryExtraction from './MemoryExtraction.vue'
 import ReportAnalysisDetails from './ReportAnalysisDetails.vue'
 import type { ReportDetails } from './ReportAnalysisDetails.vue'
 import ReportReview from './ReportReview.vue'
-import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus } from 'lucide-vue-next'
+import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus, MoreHorizontal, BookOpen, ShieldCheck, Lock, RotateCcw } from 'lucide-vue-next'
 import type { MedicalReport } from './MedicalFolder.vue'
 import MemberAvatar from './MemberAvatar.vue'
 import { reportTitle } from '../report-labels'
 import { isFamilyHistoryStatement } from '../memory-category'
 import { chatStreamType, createReplyReveal, readChatReply, type ReportStage } from '../chat-stream'
+import { activeStandingCategoryShorts, type AIPrivacyCategoryKey, type AIPrivacyPolicy, type OutboundManifest } from '../ai-privacy'
 
 type Attachment = { report_id: number; name: string; mime: string; url: string }
 type KnowledgeSource = { id: string; title: string; summary: string; excerpt?: string; excerpt_kind?: 'original' | 'summary'; publisher: string; url: string; source_url?: string; section: string; chapter_path?: string; audience: string; version: string; document?: string; page?: string; physical_page?: number; printed_page?: string; local_pdf_url?: string | null; published_on?: string; published_year?: number; applicability?: string; rights?: string }
@@ -40,7 +41,7 @@ type InvestigationTask = {
 }
 type FactSource = { id: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string; conversation_id?: number; message_id?: number }
 type MeasurementSource = { record_id: number; report_id: number | null; name: string; value: number; unit: string; date: string; condition: string; evidence_type: string }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; plan_draft?: any; plan_change_draft?: PlanChangeDraft; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; local_only?: boolean; suggest_memory_save?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; mode?: string; plan_draft?: any; plan_change_draft?: PlanChangeDraft; report_details?: ReportDetails; evidence_origin?: 'pasted_report'; knowledge_mode?: 'hybrid' | 'lexical'; knowledge_notice?: string; incomplete?: string; analysis_status?: 'failed'; failure_message?: string; trace_id?: string; report_id?: number; report_ids?: number[]; report_comparison?: string; created_at?: string | null; attachments?: Attachment[]; knowledge_sources?: KnowledgeSource[]; report_sources?: ReportSource[]; fact_sources?: FactSource[]; required_scope?: string; measurement_sources?: MeasurementSource[]; outbound_manifest?: OutboundManifest; local_only?: boolean; suggest_memory_save?: boolean; uploading?: boolean; upload_receipt?: boolean; auto_analysis?: AutoAnalysis; auto_analysis_note?: string; analysis_attempts?: AnalysisAttempt[]; analysis_upload_message_id?: number; analysis_stale?: boolean; changed_report_ids?: number[]; comparison_task?: ComparisonTask; investigation_task?: InvestigationTask; memory_proposal?: { content: string; too_long: boolean; saved: boolean; state: string | null } }
 const comparisonToolNames: Record<string, string> = {
   load_skill: '加载比较技能', read_selected_reports: '查看所选报告',
   compare_measurements: '对照指标', search_guidelines: '检索已审指南', read_knowledge_source: '核对指南原文与表格', unknown: '未知工具',
@@ -83,6 +84,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   navigate: [page: string]
+  openPrivacy: []
   members: []
   record: []
   uploaded: []
@@ -171,11 +173,47 @@ function answerModeLabel(message: Message) {
 }
 function showCitation(messageId: number, id: string) {
   const target = document.getElementById(citationTarget(messageId, id))
-  const details = target?.closest('details')
-  if (!target || !details) return
-  details.open = true
+  if (!target) return
+  let parent: HTMLElement | null = target
+  while (parent) {
+    if (parent instanceof HTMLDetailsElement) parent.open = true
+    parent = parent.parentElement
+  }
+  target.classList.remove('evidence-highlight')
+  void target.offsetWidth
+  target.classList.add('evidence-highlight')
   target.focus({ preventScroll: true })
-  target.scrollIntoView({ block: 'nearest' })
+  target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+function extraSourceReportIds(message: Message) {
+  if (message.role !== 'assistant' || message.auto_analysis || message.upload_receipt || (message.report_details && !message.analysis_stale)) return []
+  return sourceReportIds(message).filter(id => props.reports.some(report => report.id === id))
+}
+function hasMessageEvidence(message: Message) {
+  if (message.role !== 'assistant') return false
+  return Boolean(
+    message.fact_sources?.length
+    || message.measurement_sources?.length
+    || message.knowledge_sources?.length
+    || message.knowledge_notice
+    || extraSourceReportIds(message).length,
+  )
+}
+function unverifiedAnalyzedReports(message: Message) {
+  if (message.role !== 'assistant' || message.upload_receipt || analysisPending(message) || message.mode !== 'model' || !props.canWrite) return []
+  return sourceReportIds(message)
+    .map(id => props.reports.find(report => report.id === id))
+    .filter((report): report is MedicalReport => !!report && report.ocr_status === 'done' && !isReportSubjectConfirmed(report))
+}
+function evidenceBadges(message: Message) {
+  const badges: string[] = []
+  const reportCount = extraSourceReportIds(message).length
+  if (reportCount) badges.push(`报告 ${reportCount}`)
+  if (message.fact_sources?.length) badges.push(`档案 ${message.fact_sources.length}`)
+  if (message.knowledge_sources?.length) badges.push(`文献 ${message.knowledge_sources.length}`)
+  if (message.measurement_sources?.length) badges.push(`历史读数 ${message.measurement_sources.length}`)
+  if (!badges.length && message.knowledge_notice) badges.push('证据说明')
+  return badges
 }
 const knowledgePagePreview = ref('')
 function previewKnowledgePage(messageId: number, sourceId: string) {
@@ -284,6 +322,7 @@ function retryInterruptedSend() {
     return requestReportAnalysis(attempt.content, attempt.reportIds, true, {
       includeHistory: attempt.choice?.includeHistory,
       includeHealthContext: attempt.choice?.includeHealthContext,
+      includeLongTermMemory: attempt.choice?.includeLongTermMemory,
     })
   }
   return send(attempt.content, attempt.reportIds)
@@ -514,7 +553,6 @@ watch(() => [props.memberId, props.canRead, activeChat.value], () => {
 })
 const modelDestination = ref('')
 const visionOcrOptions = ref<{ destination: string; label: string }[]>([])
-const uploadWithOcr = ref(false)
 const uploadOcrDestination = ref('')
 const chatVisionReport = ref<MedicalReport | null>(null)
 const chatVisionDestination = ref('')
@@ -546,6 +584,36 @@ function reportCardState(report: MedicalReport) {
 }
 async function openChatVisionOcr(report: MedicalReport) {
   if (chatVisionBusy.value || !props.canWrite || !visionOcrOptions.value.length) return
+  if (aiPrivacy.value?.mode === 'standing' && aiPrivacy.value.categories.vision_ocr?.active) {
+    const member = props.memberId
+    const standingDest = aiPrivacy.value.categories.vision_ocr.destination
+    const standingRev = aiPrivacy.value.revision
+    chatVisionBusy.value = true
+    error.value = ''
+    try {
+      await props.request(`/members/${member}/reports/${report.id}/vision-ocr`, {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmed: false,
+          destination: standingDest,
+          revision: report.revision,
+          standing_consent_revision: standingRev,
+        }),
+      })
+      if (member === props.memberId) emit('uploaded')
+      return
+    } catch (e) {
+      const failure = e as Error & { status?: number; code?: string }
+      if (member === props.memberId && failure?.status === 409) {
+        await loadAIPrivacy()
+      } else if (member === props.memberId) {
+        error.value = failure.message
+        return
+      }
+    } finally {
+      chatVisionBusy.value = false
+    }
+  }
   chatVisionReport.value = report
   chatVisionDestination.value = visionOcrOptions.value[0]?.destination || ''
   chatVisionError.value = ''
@@ -579,13 +647,19 @@ async function confirmChatVisionOcr() {
     chatVisionBusy.value = false
   }
 }
+const confirmedSubjectIds = ref<Record<number, boolean>>({})
+function isReportSubjectConfirmed(report?: MedicalReport) {
+  return !!report && (report.subject_status === 'confirmed' || !!confirmedSubjectIds.value[report.id])
+}
 function openInlineReview(report: MedicalReport) {
   reviewingReport.value = report
 }
 function onInlineReviewSaved() {
+  if (reviewingReport.value) confirmedSubjectIds.value = { ...confirmedSubjectIds.value, [reviewingReport.value.id]: true }
   emit('uploaded')
 }
 function onInlineReviewAnalyze(reportId: number) {
+  confirmedSubjectIds.value = { ...confirmedSubjectIds.value, [reportId]: true }
   reviewingReport.value = null
   emit('uploaded')
   void requestReportAnalysis('请解读这份报告的主要发现，并结合异常指标给出后续建议。', [reportId], true)
@@ -598,14 +672,153 @@ function storedReplyMode(): ReplyMode {
   catch { return 'ai' }
 }
 const replyPreference = ref<ReplyMode>(storedReplyMode())
-const replyMode = computed<ReplyMode>(() => modelDestination.value ? replyPreference.value : 'local')
+const aiPrivacy = ref<AIPrivacyPolicy | null>(null)
+const privacySaving = ref(false)
+const privacyRevoking = ref(false)
+const privacyStatusDialog = ref<HTMLDialogElement>()
+const uploadConsentDialog = ref<HTMLDialogElement>()
+const inspectedManifestMessage = ref<Message | null>(null)
+const privacyStatusNotice = ref('')
+const privacyStatusError = ref('')
+
+const replyMode = computed<ReplyMode>(() =>
+  (!modelDestination.value || aiPrivacy.value?.mode === 'local_only') ? 'local' : replyPreference.value,
+)
 function chooseReplyMode(mode: ReplyMode) {
+  if (mode === 'ai' && aiPrivacy.value?.mode === 'local_only') {
+    privacyStatusNotice.value = `当前已为「${props.memberName}」设为仅在本地处理，可在此切换处理方式或前往分类授权设置。`
+    void openPrivacyInspector()
+    return
+  }
   replyPreference.value = mode
   try { sessionStorage.setItem('jiahe-chat-reply-mode', mode) } catch { /* Mode still applies in this chat. */ }
 }
+
+const standingCategoryShorts = computed(() => activeStandingCategoryShorts(aiPrivacy.value))
+const chatPrivacyLabel = computed(() => {
+  if (aiPrivacy.value?.mode === 'local_only' || replyMode.value === 'local') return '仅在本地处理'
+  if (aiPrivacy.value?.mode === 'standing' && standingCategoryShorts.value.length) {
+    const shorts = standingCategoryShorts.value
+    return `已授权：${shorts.length <= 2 ? shorts.join('·') : `${shorts.slice(0, 2).join('·')} 等${shorts.length}类`}`
+  }
+  return '每次发送前确认'
+})
+const hasAnyPrivacyGrant = computed(() => {
+  if (!aiPrivacy.value) return false
+  return aiPrivacy.value.mode === 'standing'
+    || Object.values(aiPrivacy.value.categories).some(cat => cat.granted)
+    || !!aiPrivacy.value.memory_extraction?.granted
+})
+const latestOutboundMessage = computed<Message | null>(() => {
+  if (inspectedManifestMessage.value?.outbound_manifest) return inspectedManifestMessage.value
+  for (const row of [...messages.value].reverse()) {
+    if (row.role === 'assistant' && row.outbound_manifest) return row
+  }
+  return null
+})
+
+async function loadAIPrivacy() {
+  if (!props.memberId || !props.canRead) {
+    aiPrivacy.value = null
+    return
+  }
+  const member = props.memberId
+  try {
+    const res: AIPrivacyPolicy = await props.request(`/members/${member}/ai-privacy`)
+    if (member !== props.memberId) return
+    aiPrivacy.value = res
+    const boundOcr = res.categories.vision_ocr?.destination
+    if (boundOcr && visionOcrOptions.value.some(opt => opt.destination === boundOcr)) {
+      uploadOcrDestination.value = boundOcr
+    }
+  } catch {
+    /* Non-fatal fallback to per-send confirmation. */
+  }
+}
+
+async function openPrivacyInspector(targetMessage?: Message) {
+  inspectedManifestMessage.value = targetMessage || null
+  if (!privacyStatusNotice.value) privacyStatusError.value = ''
+  await loadAIPrivacy()
+  await nextTick()
+  privacyStatusDialog.value?.showModal()
+}
+function closePrivacyInspector() {
+  privacyStatusDialog.value?.close()
+  inspectedManifestMessage.value = null
+  privacyStatusNotice.value = ''
+  privacyStatusError.value = ''
+}
+async function quickSwitchPrivacyMode(nextMode: 'confirm_each' | 'local_only') {
+  if (!aiPrivacy.value || privacySaving.value || privacyRevoking.value || !props.canRead) return
+  privacySaving.value = true
+  privacyStatusError.value = ''
+  privacyStatusNotice.value = ''
+  try {
+    const existingCats: Record<AIPrivacyCategoryKey, boolean> = {
+      vision_ocr: nextMode === 'local_only' ? false : !!aiPrivacy.value.categories.vision_ocr?.granted,
+      report_analysis: nextMode === 'local_only' ? false : !!aiPrivacy.value.categories.report_analysis?.granted,
+      report_history: nextMode === 'local_only' ? false : !!aiPrivacy.value.categories.report_history?.granted,
+      health_context: nextMode === 'local_only' ? false : !!aiPrivacy.value.categories.health_context?.granted,
+      long_term_memory: nextMode === 'local_only' ? false : !!aiPrivacy.value.categories.long_term_memory?.granted,
+    }
+    const res: AIPrivacyPolicy = await props.request(`/members/${props.memberId}/ai-privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        mode: nextMode,
+        revision: aiPrivacy.value.revision,
+        categories: existingCats,
+        model_destination: modelDestination.value,
+        ocr_destination: uploadOcrDestination.value,
+      }),
+    })
+    aiPrivacy.value = res
+    if (nextMode === 'confirm_each') {
+      replyPreference.value = 'ai'
+      try { sessionStorage.setItem('jiahe-chat-reply-mode', 'ai') } catch {}
+      privacyStatusNotice.value = '已切换为「每次发送前确认」。'
+    } else {
+      privacyStatusNotice.value = '已切换为「仅在本地处理」，不向云端发送资料。'
+    }
+  } catch (e) {
+    privacyStatusError.value = (e as Error).message
+    await loadAIPrivacy()
+  } finally {
+    privacySaving.value = false
+  }
+}
+async function revokeStandingPrivacy() {
+  if (!aiPrivacy.value || privacySaving.value || privacyRevoking.value || !props.canRead) return
+  privacyRevoking.value = true
+  privacyStatusError.value = ''
+  privacyStatusNotice.value = ''
+  try {
+    const res: AIPrivacyPolicy = await props.request(`/members/${props.memberId}/ai-privacy/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ clear_memory_destinations: true }),
+    })
+    aiPrivacy.value = res
+    privacyStatusNotice.value = `已撤回「${props.memberName}」的全部持续 AI 授权，后续发送前将重新请求确认。`
+  } catch (e) {
+    privacyStatusError.value = (e as Error).message
+  } finally {
+    privacyRevoking.value = false
+  }
+}
+
+const consentReportAnalysis = ref(false)
+const consentVisionOcr = ref(false)
 const includeHistory = ref(false)
 const includeHealthContext = ref(false)
-type AnalysisChoice = { destination?: string; includeHistory?: boolean; includeHealthContext?: boolean; scopeDigest?: string }
+const includeLongTermMemory = ref(false)
+type AnalysisChoice = {
+  destination?: string
+  includeHistory?: boolean
+  includeHealthContext?: boolean
+  includeLongTermMemory?: boolean
+  scopeDigest?: string
+  standingConsentRevision?: number
+}
 type OutboundPreviewFact = { id: string; fact_id?: number; kind: string; name: string; subject: string; source_kind: string; clinical_review: string; occurred_on?: string; recorded_at?: string; summary?: string }
 type OutboundPreviewMemory = { id: number; category: string; category_label: string; content: string; updated_at?: string | null }
 type OutboundPreviewMeasurement = { record_id: number; report_id: number | null; name: string; value: number; unit: string; date: string; condition: string; evidence_type: string }
@@ -622,17 +835,52 @@ type OutboundPreview = {
   other_personal_background: OutboundPreviewBackground[]
   followup_questions: string[]
 }
-const pendingAnalysis = ref<{ ids: number[]; destination: string; question: string } | null>(null)
+const pendingAnalysis = ref<{ ids: number[]; destination: string; question: string; neededCategory?: AIPrivacyCategoryKey } | null>(null)
 const outboundPreview = ref<OutboundPreview | null>(null)
 const outboundPreviewLoading = ref(false)
 const consentScopeNotice = ref('')
+const consentDialogError = ref('')
+
+function onToggleChatConsentCategory(key: 'report_analysis' | 'report_history' | 'health_context' | 'long_term_memory' | 'vision_ocr', checked: boolean) {
+  consentDialogError.value = ''
+  if (key === 'vision_ocr') {
+    consentVisionOcr.value = checked
+    return
+  }
+  if (key === 'report_analysis') {
+    consentReportAnalysis.value = checked
+    if (!checked) {
+      includeHistory.value = false
+      includeHealthContext.value = false
+      includeLongTermMemory.value = false
+    }
+    return
+  }
+  if (checked) consentReportAnalysis.value = true
+  if (key === 'report_history') includeHistory.value = checked
+  if (key === 'health_context') includeHealthContext.value = checked
+  if (key === 'long_term_memory') includeLongTermMemory.value = checked
+}
+
+const consentSummaryItems = computed(() => {
+  const preview = outboundPreview.value
+  if (!preview) return []
+  const parts: string[] = ['本次提问']
+  if (preview.followup_questions.length) parts.push(`同会话追问 ${preview.followup_questions.length} 条`)
+  if (preview.reports.length) parts.push(`报告 ${preview.reports.length} 份`)
+  const factCount = preview.structured_facts.length + preview.other_personal_background.length
+  if (factCount) parts.push(`健康档案 ${factCount} 项`)
+  if (preview.text_memories.length) parts.push(`长期记忆 ${preview.text_memories.length} 条`)
+  if (preview.historical_measurements.length) parts.push(`历史指标 ${preview.historical_measurements.length} 条`)
+  return parts
+})
 let outboundPreviewVersion = 0
 let activePreviewTask: Promise<OutboundPreview | null> | null = null
 const canIncludeReportBackground = computed(() => {
   const ids = pendingAnalysis.value?.ids || []
   return ids.length > 0 && ids.every(id => {
     const report = props.reports.find(item => item.id === id)
-    return report?.subject_status === 'confirmed'
+    return isReportSubjectConfirmed(report)
   })
 })
 const canIncludeHealthContext = computed(() => canIncludeReportBackground.value || !!pendingAnalysis.value
@@ -648,6 +896,7 @@ function currentOutboundPreviewKey() {
     pending.ids,
     canIncludeHealthContext.value && includeHistory.value,
     canIncludeHealthContext.value && includeHealthContext.value,
+    canIncludeHealthContext.value && includeLongTermMemory.value,
   ])
 }
 function refreshOutboundPreview(): Promise<OutboundPreview | null> {
@@ -669,6 +918,7 @@ function refreshOutboundPreview(): Promise<OutboundPreview | null> {
       report_ids: pending.ids,
       include_report_history: canIncludeHealthContext.value && includeHistory.value,
       include_health_context: canIncludeHealthContext.value && includeHealthContext.value,
+      include_long_term_memory: canIncludeHealthContext.value && includeLongTermMemory.value,
       model_destination: pending.destination,
       outbound_preview: true,
     }),
@@ -703,7 +953,7 @@ function refreshOutboundPreview(): Promise<OutboundPreview | null> {
   activePreviewTask = task
   return task
 }
-watch([pendingAnalysis, includeHistory, includeHealthContext], ([pending]) => {
+watch([pendingAnalysis, includeHistory, includeHealthContext, includeLongTermMemory], ([pending]) => {
   if (!pending) {
     outboundPreviewVersion++
     outboundPreview.value = null
@@ -720,53 +970,184 @@ function hasLocalInstruction(question: string) {
   const direct = /^(?:小康[：:\s]*)?(?:(?:这|本)(?:次|轮|条|次请求|段对话|个会话)|当前(?:会话|对话)|以后|今后|始终)?(?:也|请|务必|一律)*\s*(?:(?:仅|只)(?:在|用)?(?:本地|本机)(?:查询|查看|处理|读取|分析|(?:档案|资料)(?:处理|回答)?)|(?:不要|别|不必|禁止|请勿|不允许)[^“”「」]{0,36}?(?:外发|联网|(?:发送|发|传输|传|提交|上传|提供)(?:给|到|至)?\s*(?:(?:外部|云端|第三方)\s*(?:模型|AI|服务)|模型|AI)))$/i
   return question.split(/[。！？!?；;，,\n]+/).some(part => direct.test(part.trim()))
 }
+function promptRequestsHistory(question: string) {
+  return /(?:之前|以前|历史|历次|过往|上次|前次).{0,10}(?:报告|体检|化验|检查|指标|结果|数值)|(?:指标|血脂|肝功能|血糖|血压|肾功能|胆固醇|转氨酶|尿酸|肌酐).{0,10}(?:变化|趋势)/.test(question)
+}
+function promptRequestsHealthContext(question: string) {
+  return !isFamilyHistoryStatement(question)
+    && /(?:结合|综合|根据|考虑).{0,18}(?:我的|档案|病史|家族史|用药|吃药|服药|过敏|慢病|医生目标|复查)|(?:我的|已有)(?:病史|家族史|过敏|长期用药)/.test(question)
+}
+function promptRequestsLongTermMemory(question: string) {
+  return /(?:结合|根据).{0,10}(?:健康记忆|对话记忆|之前记的|之前说过)/.test(question)
+}
 function finishAnalysis(choice: AnalysisChoice | null) {
   const resolve = resolveAnalysis
   resolveAnalysis = undefined
   pendingAnalysis.value = null
   consentScopeNotice.value = ''
+  consentDialogError.value = ''
   consentDialog.value?.close()
   resolve?.(choice)
 }
-async function confirmConsentSend() {
+async function confirmConsentOnce() {
   const pending = pendingAnalysis.value
-  if (!pending) return
+  if (!pending || privacySaving.value) return
+  if (!consentReportAnalysis.value) {
+    consentDialogError.value = '请先勾选「报告解读与健康问答」以确认允许向 AI 服务发送本次问题；若不希望外发，可点击「仅在本地处理」。'
+    return
+  }
   const expectedKey = currentOutboundPreviewKey()
   let preview = outboundPreview.value
   if (preview?.key !== expectedKey && activePreviewTask) {
     preview = await activePreviewTask
   }
   if (pendingAnalysis.value !== pending) return
+  const hist = canIncludeHealthContext.value && includeHistory.value
+  const ctx = canIncludeHealthContext.value && includeHealthContext.value
+  const mem = canIncludeHealthContext.value && includeLongTermMemory.value
   finishAnalysis({
     destination: pending.destination,
-    includeHistory: canIncludeHealthContext.value && includeHistory.value,
-    includeHealthContext: canIncludeHealthContext.value && includeHealthContext.value,
+    includeHistory: hist,
+    includeHealthContext: ctx,
+    includeLongTermMemory: mem,
     scopeDigest: preview?.key === expectedKey ? preview.scope_digest : undefined,
   })
 }
+async function confirmStandingAndSend() {
+  const pending = pendingAnalysis.value
+  if (!pending || privacySaving.value || !props.canRead) return
+  if (!consentReportAnalysis.value) {
+    consentDialogError.value = '开启持续分类授权前，请至少勾选「报告解读与健康问答」。'
+    return
+  }
+  privacySaving.value = true
+  consentDialogError.value = ''
+  try {
+    const currentPolicy = aiPrivacy.value
+    const keepOcr = consentVisionOcr.value && props.canWrite && !!uploadOcrDestination.value
+    const keepHist = canIncludeHealthContext.value ? includeHistory.value : !!currentPolicy?.categories.report_history?.granted
+    const keepCtx = canIncludeHealthContext.value ? includeHealthContext.value : !!currentPolicy?.categories.health_context?.granted
+    const keepMem = canIncludeHealthContext.value ? includeLongTermMemory.value : !!currentPolicy?.categories.long_term_memory?.granted
+    const updated: AIPrivacyPolicy = await props.request(`/members/${props.memberId}/ai-privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        mode: 'standing',
+        revision: currentPolicy?.revision ?? 0,
+        categories: {
+          vision_ocr: keepOcr,
+          report_analysis: true,
+          report_history: keepHist,
+          health_context: keepCtx,
+          long_term_memory: keepMem,
+        },
+        model_destination: pending.destination,
+        ocr_destination: keepOcr ? uploadOcrDestination.value : '',
+        authorize_existing_memories: keepMem,
+      }),
+    })
+    aiPrivacy.value = updated
+    if (pendingAnalysis.value !== pending) return
+    finishAnalysis({
+      destination: pending.destination,
+      includeHistory: canIncludeHealthContext.value && updated.categories.report_history.active,
+      includeHealthContext: canIncludeHealthContext.value && updated.categories.health_context.active,
+      includeLongTermMemory: canIncludeHealthContext.value && updated.categories.long_term_memory.active,
+      standingConsentRevision: updated.revision,
+    })
+  } catch (e) {
+    consentDialogError.value = (e as Error).message
+    await loadAIPrivacy()
+  } finally {
+    privacySaving.value = false
+  }
+}
 async function requestReportAnalysis(question: string, ids: number[], requireModel = false,
-    preset?: { includeHistory?: boolean; includeHealthContext?: boolean; notice?: string }) {
+    preset?: { includeHistory?: boolean; includeHealthContext?: boolean; includeLongTermMemory?: boolean; notice?: string }) {
   if (!question.trim() || sending.value || uploading.value || memorySaving.value || historyLoading.value || props.loading
       || preparingAnalysis.value || resolveAnalysis || !props.canRead) return false
   if (hasLocalInstruction(question)) return send(question, ids)
   const member = props.memberId
   const chat = activeChat.value
   preparingAnalysis.value = true
-  await refreshModelStatus()
+  await Promise.all([refreshModelStatus(), !aiPrivacy.value ? loadAIPrivacy() : Promise.resolve()])
   preparingAnalysis.value = false
   if (member !== props.memberId || chat !== activeChat.value || !props.canRead || !consentDialog.value) return false
+  if (aiPrivacy.value?.mode === 'local_only') {
+    return await send(question, ids)
+  }
   if (requireModel && !modelDestination.value) {
     error.value = '当前无法确认 AI 服务，请重试或切换到本地档案。'
     return false
   }
   let choice: AnalysisChoice | null = {}
   if (modelDestination.value) {
-    includeHistory.value = !!preset?.includeHistory
-    includeHealthContext.value = !!preset?.includeHealthContext
-    consentScopeNotice.value = preset?.notice || ''
+    const policy = aiPrivacy.value
+    const allowContext = ids.length > 0
+      ? ids.every(id => isReportSubjectConfirmed(props.reports.find(item => item.id === id)))
+      : !looksLikePastedReport(question)
+    const needHist = allowContext && promptRequestsHistory(question)
+    const needCtx = allowContext && promptRequestsHealthContext(question)
+    const needMem = allowContext && promptRequestsLongTermMemory(question)
+    let neededCategory: AIPrivacyCategoryKey | undefined
+
+    if (policy?.mode === 'standing' && !preset?.notice) {
+      const analysisOk = policy.categories.report_analysis.active
+        && policy.categories.report_analysis.destination === modelDestination.value
+      const histOk = !needHist || policy.categories.report_history.active
+      const ctxOk = !needCtx || policy.categories.health_context.active
+      const memOk = !needMem || policy.categories.long_term_memory.active
+      if (analysisOk && histOk && ctxOk && memOk) {
+        return await send(question, ids, {
+          destination: modelDestination.value,
+          includeHistory: allowContext && policy.categories.report_history.active,
+          includeHealthContext: allowContext && policy.categories.health_context.active,
+          includeLongTermMemory: allowContext && policy.categories.long_term_memory.active,
+          standingConsentRevision: policy.revision,
+        })
+      }
+      if (policy.categories.report_analysis.destination_changed) {
+        consentScopeNotice.value = 'AI 接收服务地址已变化，请重新确认分类授权。'
+        neededCategory = 'report_analysis'
+      } else if (!analysisOk) {
+        consentScopeNotice.value = `「${props.memberName}」尚未开启「报告解读与健康问答」授权，请确认发送范围。`
+        neededCategory = 'report_analysis'
+      } else if (!histOk) {
+        consentScopeNotice.value = '本次提问涉及「历史指标趋势」，超出当前已授权类别，请确认是否补充授权或仅本次发送。'
+        neededCategory = 'report_history'
+      } else if (!ctxOk) {
+        consentScopeNotice.value = '本次提问涉及「健康档案背景」，超出当前已授权类别，请确认是否补充授权或仅本次发送。'
+        neededCategory = 'health_context'
+      } else if (!memOk) {
+        consentScopeNotice.value = '本次提问涉及「长期记忆」，超出当前已授权类别，请确认是否补充授权或仅本次发送。'
+        neededCategory = 'long_term_memory'
+      }
+    }
+
+    // Never pre-enable categories on first use: user must actively select them.
+    if (!policy?.has_configured) {
+      consentReportAnalysis.value = false
+      consentVisionOcr.value = false
+      includeHistory.value = false
+      includeHealthContext.value = false
+      includeLongTermMemory.value = false
+    } else if (policy.mode === 'confirm_each') {
+      consentReportAnalysis.value = true
+      consentVisionOcr.value = !!policy.categories.vision_ocr?.granted
+      includeHistory.value = !!preset?.includeHistory && !!policy.categories.report_history?.granted
+      includeHealthContext.value = !!preset?.includeHealthContext && !!policy.categories.health_context?.granted
+      includeLongTermMemory.value = !!preset?.includeLongTermMemory && !!policy.categories.long_term_memory?.granted
+    } else {
+      consentReportAnalysis.value = !!policy.categories.report_analysis?.granted && !policy.categories.report_analysis?.destination_changed
+      consentVisionOcr.value = !!policy.categories.vision_ocr?.granted && !policy.categories.vision_ocr?.destination_changed
+      includeHistory.value = !!policy.categories.report_history?.granted
+      includeHealthContext.value = !!policy.categories.health_context?.granted
+      includeLongTermMemory.value = !!policy.categories.long_term_memory?.granted
+    }
+    if (preset?.notice) consentScopeNotice.value = preset.notice
+    consentDialogError.value = ''
     choice = await new Promise<AnalysisChoice | null>(resolve => {
       resolveAnalysis = resolve
-      pendingAnalysis.value = { ids: [...ids], destination: modelDestination.value, question }
+      pendingAnalysis.value = { ids: [...ids], destination: modelDestination.value, question, neededCategory }
       void nextTick(() => {
         if (resolveAnalysis === resolve) consentDialog.value?.showModal()
       })
@@ -843,6 +1224,68 @@ function composerKey(event: KeyboardEvent) {
   void submitComposer()
 }
 const showTools = ref(false)
+const openMoreMenuId = ref<number | null>(null)
+const composerTextarea = ref<HTMLTextAreaElement>()
+const isDraggingFiles = ref(false)
+function toggleMoreMenu(messageId: number) {
+  openMoreMenuId.value = openMoreMenuId.value === messageId ? null : messageId
+}
+function closePopovers(event?: Event) {
+  const hadOpen = openMoreMenuId.value !== null || showTools.value
+  openMoreMenuId.value = null
+  showTools.value = false
+  if (hadOpen && event?.cancelable) event.preventDefault()
+}
+function handleDocumentClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target?.closest('.chat-more-wrap')) openMoreMenuId.value = null
+}
+function resizeComposer() {
+  const el = composerTextarea.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 140) + 'px'
+}
+watch(input, () => { void nextTick(resizeComposer) })
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+function addFiles(rawFiles: File[]) {
+  const allowed = rawFiles.filter(file =>
+    file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(?:jpe?g|png|pdf)$/i.test(file.name),
+  )
+  if (!allowed.length || !props.canWrite || sending.value || uploading.value) return
+  const task = reportPicker.value ? reportTask.value : null
+  const slots = Math.max(0, task ? (selectionTarget.value || 6) - reportChoices.value.length : 6)
+  if (pendingFiles.value.length + allowed.length > slots) {
+    error.value = `这次最多还能添加 ${Math.max(0, slots - pendingFiles.value.length)} 份报告。`
+    return
+  }
+  if (allowed.some(file => file.size > 10 * 1024 * 1024)) {
+    error.value = '每份报告须在 10 MB 以内，请重新选择。'
+    return
+  }
+  pendingFiles.value.push(...allowed.map(file => ({ file, url: URL.createObjectURL(file) })))
+  pendingUpload = undefined
+  showTools.value = false
+  error.value = ''
+}
+function onComposerDrop(event: DragEvent) {
+  isDraggingFiles.value = false
+  if (!props.canWrite || !props.canRead) return
+  const files = Array.from(event.dataTransfer?.files || [])
+  if (files.length) addFiles(files)
+}
+function onComposerPaste(event: ClipboardEvent) {
+  if (!props.canWrite || !props.canRead) return
+  const files = Array.from(event.clipboardData?.files || [])
+  if (files.length) {
+    event.preventDefault()
+    addFiles(files)
+  }
+}
 const conversation = ref<HTMLElement>()
 let conversationObserver: ResizeObserver | undefined
 let followingLatest = true
@@ -987,6 +1430,20 @@ function canExtractMessage(message: Message) {
   return props.canManage && props.memberRelation === '本人' && !message.local_only
     && message.required_scope !== 'supervise' && isSavedUserText(message)
 }
+function hasFactExtractionIntent(message: Message) {
+  if (!canExtractMessage(message)) return false
+  if (message.suggest_memory_save) return true
+  if (['health_statement', 'health_correction'].includes(message.mode || '')) return true
+  const text = message.content
+  if (isFamilyHistoryStatement(text)) return true
+  return /(?:过敏|不耐受|正在吃|在吃|服用|停药|换药|既往|病史|确诊|患有|手术|旧伤|夜班|轮班|倒班|膝盖|关节|腰痛|不适合|饮食偏好|忌口|记住|记一下)/.test(text)
+}
+function hasPlanIntent(message: Message) {
+  if (!props.canSupervise || message.memory_proposal || !isSavedUserText(message)) return false
+  const text = message.content
+  if (/(?:不用|无需|不要|别|不想|暂不|先不|不必|不需要).{0,6}(?:计划|方案)/.test(text)) return false
+  return /(?:制定|制订|拟定|规划|设计|生成|安排|来一份|出一个|给我一个|帮我排).{0,16}(?:计划|方案|安排|日程|打卡)|(?:运动|锻炼|饮食|作息|睡眠|生活|健康).{0,10}(?:计划|方案|打卡)/.test(text)
+}
 function memoryCategory(message: Message) {
   const content = memoryDrafts.value[message.id] ?? message.memory_proposal?.content ?? ''
   return memoryCategories.value[message.id] ?? (isFamilyHistoryStatement(content) ? 'family_history' : 'other')
@@ -996,9 +1453,19 @@ async function saveMemory(message: Message) {
   const current = version
   const content = (memoryDrafts.value[message.id] ?? message.memory_proposal.content).trim()
   if (!content) return
+  const allowModel = !!(aiPrivacy.value?.mode === 'standing' && aiPrivacy.value.categories.long_term_memory?.active && modelDestination.value)
   memorySaving.value = true; error.value = ''
   try {
-    await props.request(`/members/${props.memberId}/memories`, { method: 'POST', body: JSON.stringify({ content, category: memoryCategory(message), source_message_id: message.id, confirmed: true }) })
+    await props.request(`/members/${props.memberId}/memories`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content,
+        category: memoryCategory(message),
+        source_message_id: message.id,
+        confirmed: true,
+        ...(allowModel ? { use_in_model: true, model_destination: modelDestination.value } : {}),
+      }),
+    })
     if (current === version) await loadHistory()
   } catch (e) { if (current === version) error.value = (e as Error).message }
   finally { memorySaving.value = false }
@@ -1156,54 +1623,233 @@ function clearPendingFiles() {
   for (const { url } of pendingFiles.value) URL.revokeObjectURL(url)
   pendingFiles.value = []
   pendingUpload = undefined
-  uploadWithOcr.value = false
 }
 function chooseAttachments(event: Event) {
   const target = event.target as HTMLInputElement
   const files = Array.from(target.files || [])
   target.value = ''
-  if (!files.length || !props.canWrite || sending.value || uploading.value) return
-  const task = reportPicker.value ? reportTask.value : null
-  const slots = Math.max(0, task ? (selectionTarget.value || 6) - reportChoices.value.length : 6)
-  if (pendingFiles.value.length + files.length > slots) {
-    error.value = `这次最多还能添加 ${Math.max(0, slots - pendingFiles.value.length)} 份报告。`
-    return
-  }
-  if (files.some(file => file.size > 10 * 1024 * 1024)) {
-    error.value = '每份报告须在 10 MB 以内，请重新选择。'
-    return
-  }
-  pendingFiles.value.push(...files.map(file => ({ file, url: URL.createObjectURL(file) })))
-  pendingUpload = undefined
-  showTools.value = false
-  error.value = ''
+  addFiles(files)
 }
 
 function submitComposer() {
   return pendingFiles.value.length ? sendAttachments() : submitPrompt()
 }
 
+const uploadConsentNotice = ref('')
+const uploadConsentError = ref('')
+const uploadConsentOcr = ref(false)
+const uploadConsentAnalysis = ref(false)
+const uploadConsentHistory = ref(false)
+const uploadConsentHealthContext = ref(false)
+const uploadConsentMemory = ref(false)
+
+const pendingUploadHint = computed(() => {
+  if (replyMode.value === 'local' || !visionOcrOptions.value.length) {
+    return '当前将仅在本地归档报告原件，不外发至云端识别或解读服务。'
+  }
+  if (aiPrivacy.value?.mode === 'standing' && aiPrivacy.value.categories.vision_ocr?.active) {
+    return aiPrivacy.value.categories.report_analysis?.active && modelDestination.value
+      ? `已授权云端识别与报告解读，发送后将自动识别并由小康直接分析。`
+      : `已授权 ${selectedUploadOcrLabel.value} 云端识别，发送后将自动提取指标候选。`
+  }
+  return '发送前将向你说明云端识别与解读服务范围，由你确认授权方式。'
+})
+
+function onToggleUploadConsent(key: AIPrivacyCategoryKey, checked: boolean) {
+  uploadConsentError.value = ''
+  if (key === 'vision_ocr') {
+    uploadConsentOcr.value = checked
+    if (!checked) {
+      uploadConsentAnalysis.value = false
+      uploadConsentHistory.value = false
+      uploadConsentHealthContext.value = false
+      uploadConsentMemory.value = false
+    }
+    return
+  }
+  if (key === 'report_analysis') {
+    uploadConsentAnalysis.value = checked
+    if (checked && visionOcrOptions.value.length) uploadConsentOcr.value = true
+    if (!checked) {
+      uploadConsentHistory.value = false
+      uploadConsentHealthContext.value = false
+      uploadConsentMemory.value = false
+    }
+    return
+  }
+  if (checked) {
+    uploadConsentAnalysis.value = true
+    if (visionOcrOptions.value.length) uploadConsentOcr.value = true
+  }
+  if (key === 'report_history') uploadConsentHistory.value = checked
+  if (key === 'health_context') uploadConsentHealthContext.value = checked
+  if (key === 'long_term_memory') uploadConsentMemory.value = checked
+}
+
+function openUploadConsentSheet(notice = '') {
+  const policy = aiPrivacy.value
+  uploadConsentNotice.value = notice
+  uploadConsentError.value = ''
+  if (!policy?.has_configured) {
+    uploadConsentOcr.value = false
+    uploadConsentAnalysis.value = false
+    uploadConsentHistory.value = false
+    uploadConsentHealthContext.value = false
+    uploadConsentMemory.value = false
+  } else if (policy.mode === 'confirm_each') {
+    uploadConsentOcr.value = true
+    uploadConsentAnalysis.value = !!modelDestination.value
+    uploadConsentHistory.value = !!policy.categories.report_history?.granted
+    uploadConsentHealthContext.value = !!policy.categories.health_context?.granted
+    uploadConsentMemory.value = !!policy.categories.long_term_memory?.granted
+  } else {
+    uploadConsentOcr.value = !!policy.categories.vision_ocr?.granted && !policy.categories.vision_ocr?.destination_changed
+    uploadConsentAnalysis.value = !!policy.categories.report_analysis?.granted && !policy.categories.report_analysis?.destination_changed
+    uploadConsentHistory.value = !!policy.categories.report_history?.granted
+    uploadConsentHealthContext.value = !!policy.categories.health_context?.granted
+    uploadConsentMemory.value = !!policy.categories.long_term_memory?.granted
+  }
+  void nextTick(() => {
+    uploadConsentDialog.value?.showModal()
+  })
+}
+
+function closeUploadConsent() {
+  if (privacySaving.value || uploading.value) return
+  uploadConsentDialog.value?.close()
+  uploadConsentNotice.value = ''
+  uploadConsentError.value = ''
+}
+
+async function confirmUploadStandingAndSend() {
+  if (privacySaving.value || uploading.value || !props.canWrite || !props.canRead) return
+  if (!uploadConsentOcr.value) {
+    uploadConsentError.value = '请至少勾选「报告云端识别」后再开启持续授权；若仅希望保存原件，可点击「仅本地归档原件」。'
+    return
+  }
+  privacySaving.value = true
+  uploadConsentError.value = ''
+  try {
+    const currentPolicy = aiPrivacy.value
+    const wantAnalysis = uploadConsentAnalysis.value && !!modelDestination.value
+    const updated: AIPrivacyPolicy = await props.request(`/members/${props.memberId}/ai-privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        mode: 'standing',
+        revision: currentPolicy?.revision ?? 0,
+        categories: {
+          vision_ocr: true,
+          report_analysis: wantAnalysis,
+          report_history: wantAnalysis && uploadConsentHistory.value,
+          health_context: wantAnalysis && uploadConsentHealthContext.value,
+          long_term_memory: wantAnalysis && uploadConsentMemory.value,
+        },
+        model_destination: wantAnalysis ? modelDestination.value : '',
+        ocr_destination: uploadOcrDestination.value,
+        authorize_existing_memories: wantAnalysis && uploadConsentMemory.value,
+      }),
+    })
+    aiPrivacy.value = updated
+    uploadConsentDialog.value?.close()
+    await executeUpload({
+      ocrDest: updated.categories.vision_ocr.destination || uploadOcrDestination.value,
+      autoAnalyze: !!(updated.categories.report_analysis.active && modelDestination.value),
+      includeHistory: updated.categories.report_history.active,
+      includeHealthContext: updated.categories.health_context.active,
+      standingRevision: updated.revision,
+    })
+  } catch (e) {
+    uploadConsentError.value = (e as Error).message
+    await loadAIPrivacy()
+  } finally {
+    privacySaving.value = false
+  }
+}
+
+async function confirmUploadOnceAndSend() {
+  if (privacySaving.value || uploading.value || !props.canWrite || !props.canRead) return
+  if (!uploadConsentOcr.value) {
+    uploadConsentError.value = '请勾选「报告云端识别」以确认本次发送图像进行识别；或点击「仅本地归档原件」。'
+    return
+  }
+  const wantAnalysis = uploadConsentAnalysis.value && !!modelDestination.value
+  uploadConsentDialog.value?.close()
+  await executeUpload({
+    ocrDest: uploadOcrDestination.value,
+    autoAnalyze: wantAnalysis,
+    includeHistory: wantAnalysis && uploadConsentHistory.value,
+    includeHealthContext: wantAnalysis && uploadConsentHealthContext.value,
+  })
+}
+
+async function confirmUploadLocalOnly() {
+  if (privacySaving.value || uploading.value || !props.canWrite || !props.canRead) return
+  uploadConsentDialog.value?.close()
+  await executeUpload({ ocrDest: '', autoAnalyze: false })
+}
+
 async function sendAttachments() {
   if (sending.value || uploading.value || props.loading || historyLoading.value || !props.canWrite || !props.canRead) return
   const files = [...pendingFiles.value]
+  if (!files.length) return
   const text = input.value.trim()
   const task = reportPicker.value ? reportTask.value : null
   if (task && reportChoices.value.length + files.length > (selectionTarget.value || 6)) {
     error.value = '待选报告已超过本次所需数量，请减少附件。'
     return
   }
+  if (!aiPrivacy.value) await loadAIPrivacy()
+  if (replyMode.value === 'local' || hasLocalInstruction(text) || !visionOcrOptions.value.length) {
+    await executeUpload({ ocrDest: '', autoAnalyze: false })
+    return
+  }
+  const policy = aiPrivacy.value
+  if (policy?.mode === 'standing' && policy.categories.vision_ocr?.active) {
+    if (!task && text && modelDestination.value && !policy.categories.report_analysis?.active) {
+      openUploadConsentSheet('你随报告发送了分析请求，但当前仅开启了「报告云端识别」，尚未开启「报告解读与健康问答」授权，请确认是否补充授权。')
+      return
+    }
+    const autoAnalyze = !task && !!modelDestination.value && !!policy.categories.report_analysis?.active
+    await executeUpload({
+      ocrDest: policy.categories.vision_ocr.destination,
+      autoAnalyze,
+      includeHistory: autoAnalyze && policy.categories.report_history.active,
+      includeHealthContext: autoAnalyze && policy.categories.health_context.active,
+      standingRevision: policy.revision,
+    })
+    return
+  }
+  openUploadConsentSheet()
+}
+
+async function executeUpload(opts: {
+  ocrDest: string
+  autoAnalyze: boolean
+  includeHistory?: boolean
+  includeHealthContext?: boolean
+  standingRevision?: number
+}) {
+  if (sending.value || uploading.value || !pendingFiles.value.length || !props.canWrite || !props.canRead) return
+  const files = [...pendingFiles.value]
+  const rawText = input.value.trim()
+  const task = reportPicker.value ? reportTask.value : null
+  const useAutoAnalysis = !task && opts.autoAnalyze && !!opts.ocrDest && !!modelDestination.value && !hasLocalInstruction(rawText)
+  const effectiveContent = useAutoAnalysis && !rawText
+    ? '请解读这份报告的主要发现，并结合异常指标给出后续建议。'
+    : rawText
   const member = props.memberId
   const current = version
   uploading.value = true
   uploadSummary.value = ''
   showTools.value = false
   error.value = ''
-  if (!pendingUpload || pendingUpload.text !== text) {
+  if (!pendingUpload || pendingUpload.text !== effectiveContent) {
     const token = Array.from(crypto.getRandomValues(new Uint8Array(18)), byte => byte.toString(16).padStart(2, '0')).join('')
-    pendingUpload = { token, text }
+    pendingUpload = { token, text: effectiveContent }
   }
   const optimistic: Message = {
-    id: -Date.now(), role: 'user', mode: 'report_upload', content: text, uploading: true, created_at: new Date().toISOString(),
+    id: -Date.now(), role: 'user', mode: useAutoAnalysis ? 'report_auto_upload' : 'report_upload',
+    content: rawText, uploading: true, created_at: new Date().toISOString(),
     attachments: files.map(({ file, url }) => ({ report_id: 0, name: file.name, mime: file.type, url })),
   }
   messages.value.push(optimistic)
@@ -1213,13 +1859,21 @@ async function sendAttachments() {
     if (version !== current || member !== props.memberId) return
     const form = new FormData()
     for (const { file } of files) form.append('file', file)
-    form.append('content', text)
+    form.append('content', effectiveContent)
     form.append('upload_token', pendingUpload.token)
-    if (uploadWithOcr.value && uploadOcrDestination.value && !hasLocalInstruction(text)) {
-      form.append('ocr_destination', uploadOcrDestination.value)
+    if (opts.ocrDest && !hasLocalInstruction(rawText)) {
+      form.append('ocr_destination', opts.ocrDest)
     }
+    if (useAutoAnalysis) {
+      form.append('include_report_history', String(!!opts.includeHistory))
+      form.append('include_health_context', String(!!opts.includeHealthContext))
+    }
+    if (opts.standingRevision != null && (opts.ocrDest || useAutoAnalysis) && !hasLocalInstruction(rawText)) {
+      form.append('standing_consent_revision', String(opts.standingRevision))
+    }
+    const analysisParam = task ? '&analysis=deferred' : useAutoAnalysis ? '&analysis=auto' : ''
     const result: { reports: (MedicalReport & { duplicate: boolean })[] } = await props.request(
-      `/members/${member}/reports?source=chat&batch=true&conversation_id=${chatId}${task ? '&analysis=deferred' : ''}`,
+      `/members/${member}/reports?source=chat&batch=true&conversation_id=${chatId}${analysisParam}`,
       { method: 'POST', body: form },
     )
     if (version !== current) return
@@ -1235,9 +1889,15 @@ async function sendAttachments() {
     emit('uploaded')
     void refreshChats().catch(() => { /* The upload is already saved. */ })
   } catch (e) {
+    const failure = e as Error & { status?: number; code?: string }
     if (version === current) {
       messages.value = messages.value.filter(message => message.id !== optimistic.id)
-      error.value = (e as Error).message
+      if (failure?.status === 409) {
+        await loadAIPrivacy()
+        openUploadConsentSheet(failure.message || '云端识别或解读授权已变更，请重新确认。')
+      } else {
+        error.value = failure.message
+      }
     }
   } finally {
     uploading.value = false
@@ -1334,8 +1994,12 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
     const response = await props.requestResponse(`/members/${member}/assistant/messages`, {
       headers: { Accept: chatStreamType }, signal: reply.controller.signal,
       method: 'POST', body: JSON.stringify({ content, report_ids: reportIds, conversation_id: chatId,
-        model_destination: choice.destination, include_report_history: choice.includeHistory, include_health_context: choice.includeHealthContext,
+        model_destination: choice.destination,
+        include_report_history: choice.includeHistory,
+        include_health_context: choice.includeHealthContext,
+        include_long_term_memory: choice.includeLongTermMemory,
         confirmed_scope_digest: choice.scopeDigest,
+        standing_consent_revision: choice.standingConsentRevision,
         investigation_request_id: investigationRequestId }),
     })
     const saved = await readChatReply<Message>(response, text => {
@@ -1376,13 +2040,18 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
     return true
   } catch (e) {
     const failure = e as Error & { status?: number; code?: string }
-    if (isCurrent() && failure?.status === 409 && (failure.code === 'outbound_scope_changed' || failure.code === 'model_destination_changed' || /配置已变化|发送对象|范围.*已变化/.test(failure.message || ''))) {
+    if (isCurrent() && failure?.status === 409 && (
+      ['outbound_scope_changed', 'model_destination_changed', 'ai_consent_changed', 'ai_scope_unconsented'].includes(failure.code || '')
+      || /配置已变化|发送对象|范围.*已变化|授权/.test(failure.message || '')
+    )) {
+      await loadAIPrivacy()
       messages.value = messages.value.filter(m => m.id !== optimistic.id)
       discardActiveReply()
       void requestReportAnalysis(content, reportIds, true, {
         includeHistory: !!choice.includeHistory,
         includeHealthContext: !!choice.includeHealthContext,
-        notice: failure.message || '发送范围、资料版本或接收服务已变化，请重新核对本次外发内容后再确认发送。',
+        includeLongTermMemory: !!choice.includeLongTermMemory,
+        notice: failure.message || '授权状态、资料范围或接收服务已变化，请重新核对本次外发内容后再确认发送。',
       })
       return false
     }
@@ -1405,7 +2074,10 @@ async function send(text: string, reportIds: number[], choice: AnalysisChoice = 
     }
   }
 }
-watch(() => [props.memberId, props.canRead], initializeChats)
+watch(() => [props.memberId, props.canRead], () => {
+  void loadAIPrivacy()
+  void initializeChats()
+})
 watch(() => props.sourceTarget, async target => {
   if (!target || historyLoading.value || !props.canRead) return
   await jumpToConversationMessage(target.conversationId, target.messageId)
@@ -1413,8 +2085,11 @@ watch(() => props.sourceTarget, async target => {
 })
 watch(() => [props.memberId, props.canRead, activeChat.value], () => {
   if (resolveAnalysis) finishAnalysis(null)
+  closePrivacyInspector()
+  closeUploadConsent()
+  openMoreMenuId.value = null
 })
-watch(() => props.memberId, () => { uploadedIds.value = []; previewDialog.value?.close(); imagePreview.value = null })
+watch(() => props.memberId, () => { uploadedIds.value = []; confirmedSubjectIds.value = {}; previewDialog.value?.close(); imagePreview.value = null })
 watch(() => props.reports.map(report => report.id + ':' + report.ocr_status + ':' + report.revision).join(','), async () => {
   // Keep failed/missing selections visible so the user can retry or replace them.
   const ids = new Set(messages.value.flatMap(message => [
@@ -1483,12 +2158,14 @@ async function refreshModelStatus() {
   }
 }
 onMounted(async () => {
+  document.addEventListener('click', handleDocumentClick)
+  window.addEventListener('jiahe-close-popovers', closePopovers)
   analysisPoll = setInterval(refreshAutomaticAnalysis, 1000)
   conversationObserver = new ResizeObserver(() => {
     if (followingLatest) conversation.value?.scrollTo({ top: conversation.value.scrollHeight })
   })
   if (conversation.value) conversationObserver.observe(conversation.value)
-  await refreshModelStatus()
+  await Promise.all([refreshModelStatus(), loadAIPrivacy()])
   initialModelStatusLoading.value = false
   await initializeChats()
   if (props.requestedReport) {
@@ -1498,21 +2175,21 @@ onMounted(async () => {
     await requestReportAnalysis('请解读这份报告的主要发现。', [identifier])
   }
 })
-onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); clearPendingFiles(); discardActiveReply(); finishAnalysis(null); conversationObserver?.disconnect(); clearTimeout(copyStateTimer) })
+onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); window.removeEventListener('jiahe-close-popovers', closePopovers); ++version; ++memberVersion; clearInterval(analysisPoll); clearPendingFiles(); discardActiveReply(); finishAnalysis(null); conversationObserver?.disconnect(); clearTimeout(copyStateTimer) })
 </script>
 
 <template>
   <section class="xiaokang-screen" :inert="historyOpen">
+    <header class="assistant-header">
+      <button ref="historyTrigger" class="icon-btn" aria-label="打开对话列表" @click="historyOpen = true"><Menu :size="23" /></button>
+      <h1 :title="activeTitle">小康<small class="active-chat-title">{{ activeTitle }}</small></h1>
+      <button class="icon-btn" aria-label="新建对话" :disabled="sending || uploading || historyLoading" @click="newChat"><SquarePen :size="20" /></button>
+      <button class="member-switch member-avatar-trigger" aria-label="切换当前成员" :disabled="sending || uploading || loading" @click="emit('members')"><MemberAvatar :member-id="memberId" :relation="memberRelation" /><span>{{ memberName || '选择成员' }}</span><ChevronDown :size="14" /></button>
+    </header>
     <AgentInbox :member-id="memberId" :can-read="canRead" :can-supervise="canSupervise"
       :can-prepare="!!modelDestination && agentFeatures['prepare-followup']" :request="request"
       @prepare="id => openComparison(undefined, '', [], 'prepare-followup', id)" @followups="emit('openFollowups')"
       @week="(week, id) => emit('openWeeklyReview', week, id)" @report="id => emit('openReport', id)" />
-    <header class="assistant-header">
-      <button ref="historyTrigger" class="icon-btn" aria-label="打开对话列表" @click="historyOpen = true"><Menu :size="25" /></button>
-      <h1 :title="activeTitle">小康<small class="active-chat-title">{{ activeTitle }}</small></h1>
-      <button class="icon-btn" aria-label="新建对话" :disabled="sending || uploading || historyLoading" @click="newChat"><SquarePen :size="22" /></button>
-      <button class="member-switch member-avatar-trigger" aria-label="切换当前成员" :disabled="sending || uploading || loading" @click="emit('members')"><MemberAvatar :member-id="memberId" :relation="memberRelation" /><span>{{ memberName || '选择成员' }}</span><ChevronDown :size="14" /></button>
-    </header>
     <Teleport to="body"><div v-if="historyOpen" class="chat-history-backdrop" @click.self="historyOpen = false" @keydown.esc="historyOpen = false" tabindex="-1">
       <aside ref="historyPanel" class="chat-history-panel" role="dialog" aria-modal="true" aria-label="对话列表">
         <header><b>小康</b><button class="icon-btn" aria-label="关闭对话列表" autofocus @click="historyOpen = false"><X :size="22" /></button></header>
@@ -1534,20 +2211,20 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
     </div></Teleport>
     <div ref="conversation" class="conversation" @scroll.passive="trackScroll">
       <p v-if="historyLoading" class="empty">正在加载对话…</p>
-      <template v-else-if="!messages.length">
+      <div v-else-if="!messages.length" class="assistant-welcome-wrap">
         <div class="assistant-intro">
-          <span class="xiaokang-avatar"><HeartPulse :size="33" :stroke-width="1.8" /><i></i></span>
+          <span class="xiaokang-avatar"><HeartPulse :size="28" :stroke-width="1.9" /><i></i></span>
           <p class="hello">你好，我是小康</p>
-          <h2>今天，想了解<br>什么健康近况？</h2>
-          <p class="intro-description">一起看看{{ memberName || '家人' }}的健康近况吧。<br>记录、变化和日常计划，都可以问我。</p>
+          <h2>今天想了解什么健康近况？</h2>
+          <p class="intro-description">直接告诉我{{ memberName || '家人' }}的体检报告、症状变化或日常安排，也可以随时上传图片与 PDF 报告。</p>
         </div>
+        <div class="suggested-questions"><p>试试这样开始对话</p><button v-for="question in questions" :key="question" :disabled="initialModelStatusLoading || preparingAnalysis || sending || loading || !canRead" @click="submitPrompt(question)"><span>{{ question }}</span><ArrowUp :size="15" /></button></div>
         <div class="assistant-shortcuts">
-          <button :disabled="uploading" @click="canWrite ? uploadInput?.click() : emit('navigate', '病历夹')"><span class="shortcut-icon peach"><FileHeart :size="23" /></span><b>上传报告</b><small>识别日期并归档</small></button>
-          <button @click="emit('navigate', '慢病跟踪')"><span class="shortcut-icon violet"><Activity :size="23" /></span><b>健康趋势</b><small>关注每次变化</small></button>
-          <button @click="emit('navigate', '生活计划')"><span class="shortcut-icon mint"><CalendarCheck :size="23" /></span><b>今日计划</b><small>打卡与执行情况</small></button>
+          <button :disabled="uploading" @click="canWrite ? uploadInput?.click() : emit('navigate', '病历夹')"><span class="shortcut-icon peach"><FileHeart :size="19" /></span><b>上传报告</b><small>图片 / PDF 归档</small></button>
+          <button @click="emit('navigate', '慢病跟踪')"><span class="shortcut-icon violet"><Activity :size="19" /></span><b>指标趋势</b><small>查看历史变化</small></button>
+          <button @click="emit('navigate', '生活计划')"><span class="shortcut-icon mint"><CalendarCheck :size="19" /></span><b>健康计划</b><small>今日执行与打卡</small></button>
         </div>
-        <div class="suggested-questions"><p>你可以这样问小康</p><button v-for="question in questions" :key="question" :disabled="initialModelStatusLoading || preparingAnalysis || sending || loading || !canRead" @click="submitPrompt(question)">{{ question }}<Plus :size="16" /></button></div>
-      </template>
+      </div>
       <div v-else class="chat-messages" aria-live="polite" @load.capture="scrollToBottom(false)">
         <p class="conversation-context">正在聊 · {{ memberName }}的健康档案</p>
         <template v-for="message in displayMessages" :key="message.id">
@@ -1650,55 +2327,103 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
               :disabled="sending || uploading || loading || !canRead" @click="retryInterruptedSend">重试</button>
           </div>
           <ReportAnalysisDetails v-if="message.report_details && !message.analysis_stale" :details="message.report_details" @citation="showCitation(message.id, $event)" />
-          <details v-if="message.fact_sources?.length" class="chat-report-source">
-            <summary>引用的健康档案</summary>
-            <ul class="source-indicators">
-              <li v-for="source in message.fact_sources" :id="citationTarget(message.id, source.id)" :key="source.id" tabindex="-1">
-                {{ source.subject }} · {{ source.name }} · {{ factSourceLabels[source.source_kind] || '档案填报' }}
-                <span v-if="source.occurred_on"> · 事件时间 {{ source.occurred_on }}</span>
-                <span v-if="source.recorded_at"> · 登记 {{ source.recorded_at.slice(0, 10) }}</span>
-                <span v-if="source.clinical_review !== 'verified'"> · 未经临床核验</span>
-                <div class="source-fact-links">
-                  <button v-if="source.id.startsWith('FACT-')" type="button" class="text-link"
-                    @click="emit('openFact', Number(source.id.slice(5)))">查看档案记录</button>
-                  <button v-if="source.conversation_id && source.message_id" type="button" class="text-link"
-                    @click="jumpToConversationMessage(source.conversation_id, source.message_id)">打开原对话</button>
-                </div>
-              </li>
-            </ul>
-          </details>
-          <details v-if="message.measurement_sources?.length" class="chat-report-source">
-            <summary>回答中可核对的历史读数</summary>
-            <ul class="source-indicators">
-              <li v-for="source in message.measurement_sources" :key="source.record_id">
-                {{ source.date }} · {{ source.name }} {{ source.value }} {{ source.unit }} · {{ source.condition }} · {{ source.evidence_type }}
-                <button v-if="source.report_id" type="button" class="text-link" @click="emit('openReport', source.report_id)">查看报告</button>
-              </li>
-            </ul>
-          </details>
-          <details v-if="message.knowledge_sources?.length || message.knowledge_notice" class="chat-report-source">
-            <summary>{{ message.knowledge_sources?.length ? '医学文献' : '证据说明' }}</summary>
-            <ol v-if="message.knowledge_sources?.length" class="source-indicators knowledge-references">
-              <li v-for="(source, index) in message.knowledge_sources" :id="citationTarget(message.id, source.id)" :key="source.id" tabindex="-1">
-                <div class="knowledge-reference-title">
-                  <span>文献 {{ index + 1 }}</span>
-                  <a :href="source.source_url || source.url" target="_blank" rel="noopener noreferrer">{{ source.document || source.title }}</a>
-                </div>
-                <small>{{ [publicationYear(source), source.publisher].filter(Boolean).join(' · ') }}</small>
-                <small>{{ source.chapter_path || source.section }}</small>
-                <small v-if="source.printed_page || source.physical_page || source.page">
-                  {{ [source.printed_page && `印刷第 ${source.printed_page} 页`, source.physical_page && `PDF 第 ${source.physical_page} 页`, !source.physical_page && !source.printed_page && source.page && `第 ${source.page} 页`].filter(Boolean).join(' · ') }}
-                </small>
-                <small v-if="source.excerpt || source.summary" class="knowledge-quote-label">{{ source.excerpt_kind === 'summary' ? '知识摘要' : source.excerpt_kind === 'original' ? '原文片段' : '引用片段' }}</small>
-                <blockquote v-if="source.excerpt || source.summary" class="source-quote">{{ source.excerpt || source.summary }}</blockquote>
-                <template v-if="source.local_pdf_url">
-                  <a class="source-pdf-link" :href="source.local_pdf_url" target="_blank" rel="noopener">打开 PDF 对应页</a>
-                  <button type="button" class="text-link source-pdf-link" :aria-expanded="knowledgePagePreview === citationTarget(message.id, source.id)" @click="previewKnowledgePage(message.id, source.id)">{{ knowledgePagePreview === citationTarget(message.id, source.id) ? '收起页图' : '预览原文页图' }}</button>
-                  <img v-if="knowledgePagePreview === citationTarget(message.id, source.id)" class="source-pdf-preview" :src="knowledgePreviewUrl(source)" :alt="'PDF 物理页 ' + source.physical_page">
+          <div v-if="unverifiedAnalyzedReports(message).length" class="chat-interrupted" role="note" aria-label="核对受检者并解锁完整档案分析">
+            <span>本次仅基于单份报告解读；核对受检者并入档后，可自动结合历次趋势、健康档案与长期记忆进行个体化分析。</span>
+            <button v-for="report in unverifiedAnalyzedReports(message)" :key="'verify-' + report.id" type="button" class="secondary"
+              :disabled="sending || uploading" @click="openInlineReview(report)">核对指标并入档{{ unverifiedAnalyzedReports(message).length > 1 ? ` · ${reportLabel(report)}` : '' }}</button>
+          </div>
+          <details v-if="hasMessageEvidence(message)" class="chat-evidence-drawer">
+            <summary>
+              <BookOpen :size="14" />
+              <span>参考依据</span>
+              <span v-for="badge in evidenceBadges(message)" :key="badge" class="evidence-summary-badge">{{ badge }}</span>
+              <ChevronDown :size="15" class="evidence-chevron" />
+            </summary>
+            <div class="chat-evidence-body">
+              <div v-if="extraSourceReportIds(message).length || message.measurement_sources?.length" class="evidence-section">
+                <h4 class="evidence-section-title">报告与历史指标</h4>
+                <template v-for="sourceReportId in extraSourceReportIds(message)" :key="sourceReportId">
+                  <details :id="reportCitationTarget(message, sourceReportId)" class="evidence-subdetails" tabindex="-1" @toggle="loadReportSource($event, sourceReportId)">
+                    <summary>报告明细 · {{ reportLabel(reports.find(report => report.id === sourceReportId)!) }}</summary>
+                    <p v-if="sourceLoading[sourceReportId]" class="source-note">正在加载报告明细…</p>
+                    <p v-if="sourceErrors[sourceReportId]" class="source-note" role="status">{{ sourceErrors[sourceReportId] }}</p>
+                    <template v-for="report in reports.filter(report => report.id === sourceReportId).map(report => sourceReports[report.id] || report)" :key="report.id">
+                      <a class="text-link" :href="`/api/v1/members/${memberId}/reports/${report.id}/file`" target="_blank" rel="noopener noreferrer">查看报告原件 ↗</a>
+                      <template v-if="report.indicators?.length">
+                        <ul v-if="report.indicators.some(item => isAbnormalFlag(item.flag))" class="source-indicators">
+                          <li v-for="(item, index) in report.indicators.filter(item => isAbnormalFlag(item.flag))" :key="'abn-' + index">
+                            <strong>{{ item.name }}</strong>
+                            <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
+                            <small>报告参考范围 {{ item.reference || '未识别' }}</small>
+                          </li>
+                        </ul>
+                        <details v-if="report.indicators.some(item => !isAbnormalFlag(item.flag))" class="normal-readings">
+                          <summary>参考范围内指标（{{ report.indicators.filter(item => !isAbnormalFlag(item.flag)).length }} 项）</summary>
+                          <ul class="source-indicators">
+                            <li v-for="(item, index) in report.indicators.filter(item => !isAbnormalFlag(item.flag))" :key="'norm-' + index">
+                              <strong>{{ item.name }}</strong>
+                              <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
+                              <small>报告参考范围 {{ item.reference || '未识别' }}</small>
+                            </li>
+                          </ul>
+                        </details>
+                      </template>
+                      <p v-else class="source-note">指标明细请查看报告原件。</p>
+                    </template>
+                  </details>
                 </template>
-              </li>
-            </ol>
-            <small v-if="message.knowledge_notice" class="knowledge-mode-note">{{ message.knowledge_notice }}</small>
+                <details v-if="message.measurement_sources?.length" class="evidence-subdetails">
+                  <summary>可核对的历史读数（{{ message.measurement_sources.length }} 条）</summary>
+                  <ul class="source-indicators">
+                    <li v-for="source in message.measurement_sources" :key="source.record_id">
+                      {{ source.date }} · {{ source.name }} {{ source.value }} {{ source.unit }} · {{ source.condition }} · {{ source.evidence_type }}
+                      <button v-if="source.report_id" type="button" class="text-link" @click="emit('openReport', source.report_id)">查看报告</button>
+                    </li>
+                  </ul>
+                </details>
+              </div>
+
+              <div v-if="message.fact_sources?.length" class="evidence-section">
+                <h4 class="evidence-section-title">引用的健康档案（{{ message.fact_sources.length }}）</h4>
+                <ul class="source-indicators">
+                  <li v-for="source in message.fact_sources" :id="citationTarget(message.id, source.id)" :key="source.id" tabindex="-1">
+                    <strong>{{ source.subject }} · {{ source.name }}</strong>
+                    <span>{{ factSourceLabels[source.source_kind] || '档案填报' }}<template v-if="source.occurred_on"> · 事件时间 {{ source.occurred_on }}</template><template v-if="source.recorded_at"> · 登记 {{ source.recorded_at.slice(0, 10) }}</template><template v-if="source.clinical_review !== 'verified'"> · 未经临床核验</template></span>
+                    <div class="source-fact-links">
+                      <button v-if="source.id.startsWith('FACT-')" type="button" class="text-link"
+                        @click="emit('openFact', Number(source.id.slice(5)))">查看档案记录</button>
+                      <button v-if="source.conversation_id && source.message_id" type="button" class="text-link"
+                        @click="jumpToConversationMessage(source.conversation_id, source.message_id)">打开原对话</button>
+                    </div>
+                  </li>
+                </ul>
+              </div>
+
+              <div v-if="message.knowledge_sources?.length || message.knowledge_notice" class="evidence-section">
+                <h4 class="evidence-section-title">{{ message.knowledge_sources?.length ? `医学文献（${message.knowledge_sources.length}）` : '证据说明' }}</h4>
+                <ol v-if="message.knowledge_sources?.length" class="source-indicators knowledge-references">
+                  <li v-for="(source, index) in message.knowledge_sources" :id="citationTarget(message.id, source.id)" :key="source.id" tabindex="-1">
+                    <div class="knowledge-reference-title">
+                      <span>文献 {{ index + 1 }}</span>
+                      <a :href="source.source_url || source.url" target="_blank" rel="noopener noreferrer">{{ source.document || source.title }}</a>
+                    </div>
+                    <small>{{ [publicationYear(source), source.publisher].filter(Boolean).join(' · ') }}</small>
+                    <small>{{ source.chapter_path || source.section }}</small>
+                    <small v-if="source.printed_page || source.physical_page || source.page">
+                      {{ [source.printed_page && `印刷第 ${source.printed_page} 页`, source.physical_page && `PDF 第 ${source.physical_page} 页`, !source.physical_page && !source.printed_page && source.page && `第 ${source.page} 页`].filter(Boolean).join(' · ') }}
+                    </small>
+                    <small v-if="source.excerpt || source.summary" class="knowledge-quote-label">{{ source.excerpt_kind === 'summary' ? '知识摘要' : source.excerpt_kind === 'original' ? '原文片段' : '引用片段' }}</small>
+                    <blockquote v-if="source.excerpt || source.summary" class="source-quote">{{ source.excerpt || source.summary }}</blockquote>
+                    <template v-if="source.local_pdf_url">
+                      <a class="source-pdf-link" :href="source.local_pdf_url" target="_blank" rel="noopener">打开 PDF 对应页</a>
+                      <button type="button" class="text-link source-pdf-link" :aria-expanded="knowledgePagePreview === citationTarget(message.id, source.id)" @click="previewKnowledgePage(message.id, source.id)">{{ knowledgePagePreview === citationTarget(message.id, source.id) ? '收起页图' : '预览原文页图' }}</button>
+                      <img v-if="knowledgePagePreview === citationTarget(message.id, source.id)" class="source-pdf-preview" :src="knowledgePreviewUrl(source)" :alt="'PDF 物理页 ' + source.physical_page">
+                    </template>
+                  </li>
+                </ol>
+                <small v-if="message.knowledge_notice" class="knowledge-mode-note">{{ message.knowledge_notice }}</small>
+              </div>
+            </div>
           </details>
           <div v-if="message.mode === 'report_selection' && !(reportPicker && reportTask?.messageId === message.id)" class="report-task-actions">
             <button class="secondary" :disabled="sending || uploading || loading || !canRead" @click="openReportPicker(message)">选择已有报告</button>
@@ -1779,36 +2504,6 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
               <FileText :size="15" />{{ report.ocr_status === 'failed' && message.auto_analysis === 'blocked' ? (canWrite ? '查看原因并重试' : '查看识别状态') : message.mode === 'report_pending' && report.ocr_status !== 'done' && report.ocr_status !== 'failed' ? '查看识别进度' : message.mode !== 'report_review' ? '打开报告' : canWrite ? '核对报告' : '查看报告原件' }}{{ messageReportIds(message).length > 1 ? ` · ${reportLabel(report)}` : '' }}
             </button>
           </div>
-          <template v-else-if="!message.auto_analysis && !message.upload_receipt && !(message.report_details && !message.analysis_stale)" v-for="sourceReportId in sourceReportIds(message)" :key="sourceReportId">
-          <details v-if="message.role === 'assistant' && reports.some(report => report.id === sourceReportId)" :id="reportCitationTarget(message, sourceReportId)" class="chat-report-source" tabindex="-1" @toggle="loadReportSource($event, sourceReportId)">
-            <summary>个人健康数据 · {{ reportLabel(reports.find(report => report.id === sourceReportId)!) }}</summary>
-            <p v-if="sourceLoading[sourceReportId]" class="source-note">正在加载报告明细…</p>
-            <p v-if="sourceErrors[sourceReportId]" class="source-note" role="status">{{ sourceErrors[sourceReportId] }}</p>
-            <template v-for="report in reports.filter(report => report.id === sourceReportId).map(report => sourceReports[report.id] || report)" :key="report.id">
-              <a :href="`/api/v1/members/${memberId}/reports/${report.id}/file`" target="_blank" rel="noopener noreferrer">查看报告原件</a>
-              <template v-if="report.indicators?.length">
-                <ul v-if="report.indicators.some(item => isAbnormalFlag(item.flag))" class="source-indicators">
-                  <li v-for="(item, index) in report.indicators.filter(item => isAbnormalFlag(item.flag))" :key="'abn-' + index">
-                    <strong>{{ item.name }}</strong>
-                    <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
-                    <small>报告参考范围 {{ item.reference || '未识别' }}</small>
-                  </li>
-                </ul>
-                <details v-if="report.indicators.some(item => !isAbnormalFlag(item.flag))" class="normal-readings">
-                  <summary>参考范围内指标（{{ report.indicators.filter(item => !isAbnormalFlag(item.flag)).length }} 项）</summary>
-                  <ul class="source-indicators">
-                    <li v-for="(item, index) in report.indicators.filter(item => !isAbnormalFlag(item.flag))" :key="'norm-' + index">
-                      <strong>{{ item.name }}</strong>
-                      <span>{{ item.value }} {{ item.unit }} · {{ item.flag }}</span>
-                      <small>报告参考范围 {{ item.reference || '未识别' }}</small>
-                    </li>
-                  </ul>
-                </details>
-              </template>
-              <p v-else class="source-note">指标明细请查看报告原件。</p>
-            </template>
-          </details>
-          </template>
           <div v-if="message.memory_proposal" class="chat-memory-proposal">
             <h3>手动保存到{{ memberName }}的健康记忆</h3>
             <template v-if="message.memory_proposal.saved">
@@ -1830,7 +2525,7 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
                   <option value="preference">生活偏好</option>
                 </select>
               </label>
-              <small>请核对成员与内容。这条记忆默认仅在本地使用。</small>
+              <small>{{ aiPrivacy?.mode === 'standing' && aiPrivacy.categories.long_term_memory?.active ? '当前已开启长期记忆授权，保存后可参与 AI 个体化回答。' : '请核对成员与内容。这条记忆默认仅在本地使用。' }}</small>
               <button class="secondary" :disabled="memorySaving || !(memoryDrafts[message.id] ?? message.memory_proposal.content).trim()" @click="saveMemory(message)">
                 <Check :size="15" />{{ memorySaving ? '保存中…' : '确认保存这条记忆' }}
               </button>
@@ -1838,25 +2533,20 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
             </template>
             <p v-else>{{ message.memory_proposal.too_long ? '信息过长，请缩短后重新发送。' : '需要健康记录维护权限才能保存。' }}</p>
           </div>
-          <button v-if="message.role === 'assistant' && !message.comparison_task && message.report_sources?.length && !isReportUpload(message) && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead"
-            class="text-link" type="button" :disabled="comparisonBusy || sending || uploading"
-            @click="openComparison(undefined, '比较报告中的指标变化', message.report_sources.map(source => source.report_id))">选报告比较变化</button>
           <div v-if="message.suggest_memory_save && canExtractMessage(message) && !message.memory_proposal && inlineExtractionMessageId !== message.id && !dismissedMemoryHints[message.id]"
             class="chat-memory-hint" role="note" aria-label="长期健康记忆提示">
-            <span>这条健康陈述值得长期记入<strong>{{ memberName }}</strong>的档案，可在对话内直接核对并保存。</span>
+            <span>这条健康陈述可记入<strong>{{ memberName }}</strong>的档案，核对后才会生效。</span>
             <div class="chat-memory-hint-actions">
-              <button type="button" class="secondary" :disabled="sending" @click="openInlineExtraction(message.id)">在对话内核对并保存</button>
-              <button type="button" class="text-link" @click="dismissedMemoryHints[message.id] = true">暂不提示</button>
+              <button type="button" class="secondary" :disabled="sending" @click="openInlineExtraction(message.id)">核对并保存</button>
+              <button type="button" class="text-link" @click="dismissedMemoryHints[message.id] = true">忽略</button>
             </div>
           </div>
-          <div v-if="isSavedUserText(message) && message.mode !== 'out_of_scope' && (canManage || canSupervise)" class="chat-fact-actions">
-            <button v-if="canExtractMessage(message)" type="button" class="text-link chat-extract-fact"
+          <div v-if="isSavedUserText(message) && message.mode !== 'out_of_scope' && (hasFactExtractionIntent(message) || hasPlanIntent(message) || message.mode === 'health_correction')" class="chat-fact-actions">
+            <button v-if="hasFactExtractionIntent(message)" type="button" class="chat-inline-action chat-extract-fact"
               :disabled="sending" @click="openInlineExtraction(message.id)">提取健康事实</button>
-            <button v-else-if="message.local_only || memberRelation !== '本人'" type="button" class="text-link"
-              :disabled="sending" @click="emit('navigate', '健康档案')">前往档案手动登记</button>
-            <button v-if="canSupervise && !message.memory_proposal" type="button" class="text-link"
+            <button v-if="hasPlanIntent(message)" type="button" class="chat-inline-action"
               :disabled="sending" @click="openInlinePlanDraft(message.id, message.content, !!message.local_only, message.id)">用这条需求制定计划</button>
-            <button v-if="message.mode === 'health_correction'" type="button" class="text-link"
+            <button v-if="message.mode === 'health_correction'" type="button" class="chat-inline-action"
               :disabled="sending" @click="emit('navigate', '健康档案')">查看并更正已有记录</button>
           </div>
           <div v-if="inlineExtractionMessageId === message.id && canExtractMessage(message)" class="chat-inline-extraction">
@@ -1901,7 +2591,29 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
             :request="request"
             @applied="emit('planCreated'); void loadHistory()"
             @open-plans="emit('navigate', '生活计划')" />
-          <div class="chat-message-meta"><small v-if="message.mode && !isReportUpload(message) && !message.auto_analysis && !['report_selection', 'report_pending'].includes(message.mode)" class="answer-mode">{{ answerModeLabel(message) }}</small><time v-if="message.clock" :datetime="message.created_at || undefined" :title="message.fullTime">{{ message.clock }}</time><button v-if="message.role === 'assistant' && message.content.trim()" type="button" class="message-copy-button" :aria-label="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制小康回复' : '复制小康回复'" :title="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制' : '复制'" @click="copyAssistantMessage(message)"><Check v-if="copyState?.messageId === message.id && copyState.status === 'copied'" :size="14" /><Copy v-else :size="14" />{{ copyState?.messageId === message.id ? (copyState.status === 'copied' ? '已复制' : '复制失败') : '复制' }}</button></div>
+          <div class="chat-message-meta">
+            <small v-if="message.role === 'assistant' && message.mode && !isReportUpload(message) && !message.auto_analysis && !['report_selection', 'report_pending'].includes(message.mode)" class="answer-mode">{{ answerModeLabel(message) }}</small>
+            <button v-if="message.role === 'assistant' && message.outbound_manifest" type="button" class="message-manifest-chip" @click="openPrivacyInspector(message)">
+              <ShieldCheck :size="12" />外发明细
+            </button>
+            <time v-if="message.clock" :datetime="message.created_at || undefined" :title="message.fullTime">{{ message.clock }}</time>
+            <button v-if="message.role === 'assistant' && message.content.trim()" type="button" class="message-copy-button" :aria-label="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制小康回复' : '复制小康回复'" :title="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制' : '复制'" @click="copyAssistantMessage(message)"><Check v-if="copyState?.messageId === message.id && copyState.status === 'copied'" :size="14" /><Copy v-else :size="14" />{{ copyState?.messageId === message.id ? (copyState.status === 'copied' ? '已复制' : '复制失败') : '复制' }}</button>
+            <div v-if="(isSavedUserText(message) && message.mode !== 'out_of_scope' && (canManage || canSupervise)) || (message.role === 'assistant' && !isReportUpload(message) && ((message.mode === 'archive' && messageReportIds(message).length === 1 && reports.some(report => report.id === messageReportIds(message)[0])) || (!message.comparison_task && message.report_sources?.length && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead)))" class="chat-more-wrap">
+              <button type="button" class="chat-more-trigger" aria-label="更多操作" :aria-expanded="openMoreMenuId === message.id" @click.stop="toggleMoreMenu(message.id)"><MoreHorizontal :size="16" /></button>
+              <div v-if="openMoreMenuId === message.id" class="chat-more-menu" role="menu">
+                <template v-if="message.role === 'user'">
+                  <button v-if="canExtractMessage(message)" type="button" role="menuitem" :disabled="sending" @click="openMoreMenuId = null; openInlineExtraction(message.id)">提取健康事实</button>
+                  <button v-else-if="message.local_only || memberRelation !== '本人'" type="button" role="menuitem" :disabled="sending" @click="openMoreMenuId = null; emit('navigate', '健康档案')">前往档案手动登记</button>
+                  <button v-if="canSupervise && !message.memory_proposal" type="button" role="menuitem" :disabled="sending" @click="openMoreMenuId = null; openInlinePlanDraft(message.id, message.content, !!message.local_only, message.id)">用这条需求制定计划</button>
+                  <button v-if="canRead" type="button" role="menuitem" @click="openMoreMenuId = null; emit('navigate', '健康档案')">查看健康档案</button>
+                </template>
+                <template v-else>
+                  <button v-if="message.mode === 'archive' && messageReportIds(message).length === 1 && reports.some(report => report.id === messageReportIds(message)[0])" type="button" role="menuitem" :disabled="sending || uploading || loading" @click="openMoreMenuId = null; emit('openReport', messageReportIds(message)[0]!)">打开报告原件</button>
+                  <button v-if="!message.comparison_task && message.report_sources?.length && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead" type="button" role="menuitem" :disabled="comparisonBusy || sending || uploading" @click="openMoreMenuId = null; openComparison(undefined, '比较报告中的指标变化', message.report_sources.map(source => source.report_id))">选报告比较变化</button>
+                </template>
+              </div>
+            </div>
+          </div>
         </article>
         </template>
         <article v-if="sending && draftReply" class="chat-message assistant" aria-live="off">
@@ -1915,57 +2627,64 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
       </div>
       <p v-if="!canRead && !loading" class="chat-access-note">当前账号可查看获授权的生活计划。开启档案问答需要成员资料查看权限。</p>
     </div>
-    <div class="composer-area">
+    <div class="composer-area" :class="{ 'is-dragging': isDraggingFiles }" @dragover.prevent="isDraggingFiles = true" @dragleave.self="isDraggingFiles = false" @drop.prevent="onComposerDrop">
+      <div class="composer-inner">
       <input ref="uploadInput" type="file" accept=".jpg,.jpeg,.png,.pdf" multiple hidden aria-label="小康报告文件上传" @change="chooseAttachments">
       <p v-if="uploading" class="folder-progress" role="status">正在上传报告，请稍候…</p>
       <button v-if="uploadedIds.length" class="chat-folder-receipt" @click="uploadedIds.length === 1 ? emit('openReport', uploadedIds[0]!) : emit('navigate', '病历夹')"><FileHeart :size="18" /><span>{{ uploadSummary || (uploadedIds.length + ' 份报告已放入病历夹') }}<small>查看报告原件与识别状态</small></span><ChevronDown :size="15" /></button>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <div v-if="showTools" class="composer-tools"><button v-if="canWrite" :disabled="uploading" @click="uploadInput?.click()"><FileHeart :size="19" />上传报告</button><button @click="emit('navigate', '病历夹'); showTools = false"><FileHeart :size="19" />病历夹</button><button v-if="canWrite" @click="emit('record'); showTools = false"><Activity :size="19" />记指标</button><button @click="emit('navigate', '健康记忆'); showTools = false"><MessageCircle :size="19" />健康记忆</button><button class="icon-btn" aria-label="收起工具" @click="showTools = false"><X :size="17" /></button></div>
+      <div v-if="showTools" class="composer-tools">
+        <button v-if="canWrite" :disabled="uploading" @click="uploadInput?.click()"><FileHeart :size="17" />上传报告</button>
+        <button v-if="replyMode === 'ai' && modelDestination && agentFeatures['compare-reports'] && canRead" :disabled="comparisonBusy || sending || loading" @click="showTools = false; openComparison()"><FileText :size="17" />比较两份报告</button>
+        <button v-if="replyMode === 'ai' && modelDestination && agentFeatures['prepare-followup'] && canRead" :disabled="comparisonBusy || sending || loading" @click="showTools = false; openComparison(undefined, '', [], 'prepare-followup')"><CalendarCheck :size="17" />准备复查</button>
+        <button @click="emit('navigate', '病历夹'); showTools = false"><FileHeart :size="17" />病历夹</button>
+        <button v-if="canWrite" @click="emit('record'); showTools = false"><Activity :size="17" />记指标</button>
+        <button @click="emit('navigate', '健康记忆'); showTools = false"><MessageCircle :size="17" />健康记忆</button>
+        <button class="icon-btn" aria-label="收起工具" @click="showTools = false"><X :size="16" /></button>
+      </div>
       <ul v-if="pendingFiles.length" class="chat-upload-drafts" aria-label="待发送附件">
         <li v-for="({ file, url }, index) in pendingFiles" :key="url">
-          <img v-if="file.type.startsWith('image/')" :src="url" alt=""><FileText v-else :size="22" />
-          <span :title="file.name">{{ file.name }}</span>
-          <button type="button" :aria-label="'移除 ' + file.name" :disabled="uploading" @click="removePendingFile(index)"><X :size="16" /></button>
+          <img v-if="file.type.startsWith('image/')" :src="url" alt=""><FileText v-else :size="20" />
+          <div class="draft-file-meta">
+            <span :title="file.name">{{ file.name }}</span>
+            <small>{{ file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'PDF' : '图片' }} · {{ formatFileSize(file.size) }}</small>
+          </div>
+          <button type="button" :aria-label="'移除 ' + file.name" :disabled="uploading" @click="removePendingFile(index)"><X :size="15" /></button>
         </li>
       </ul>
       <form class="chat-composer" @submit.prevent="submitComposer">
-        <button v-if="canWrite" type="button" class="chat-attach-button" aria-label="添加照片或报告" :disabled="sending || uploading || loading || !canRead" @click="uploadInput?.click()"><ImagePlus :size="21" /></button>
-        <MessageCircle v-else :size="22" class="composer-symbol" />
-        <textarea v-model="input" rows="1" aria-label="向小康提问" :placeholder="pendingFiles.length ? '想让小康看什么？' : '问问小康，关心的事…'" :maxlength="pendingFiles.length ? 2000 : 16000" :disabled="sending || uploading || loading || !canRead" autocomplete="off" @keydown="composerKey"></textarea>
+        <button v-if="canWrite" type="button" class="chat-attach-button" aria-label="添加照片或报告" title="上传图片或 PDF 报告" :disabled="sending || uploading || loading || !canRead" @click="uploadInput?.click()"><ImagePlus :size="20" /></button>
+        <MessageCircle v-else :size="20" class="composer-symbol" />
+        <textarea ref="composerTextarea" v-model="input" rows="1" aria-label="向小康提问" :placeholder="pendingFiles.length ? '补充你想问的问题（选填）…' : '问问小康，或上传体检报告…'" :maxlength="pendingFiles.length ? 2000 : 16000" :disabled="sending || uploading || loading || !canRead" autocomplete="off" @input="resizeComposer" @keydown="composerKey" @paste="onComposerPaste"></textarea>
         <button v-if="sending" class="stop-reply" type="button" @click="stopReply">
-          <Square v-if="!revealingSavedReply" :size="14" aria-hidden="true" />{{ revealingSavedReply ? '显示全文' : '停止生成' }}
+          <Square v-if="!revealingSavedReply" :size="13" aria-hidden="true" />{{ revealingSavedReply ? '显示全文' : '停止生成' }}
         </button>
-        <button v-else-if="input.trim() || pendingFiles.length" class="send-message" type="submit" aria-label="发送消息" :aria-describedby="pendingFiles.length ? 'chat-attachment-upload-note' : undefined" :disabled="uploading || initialModelStatusLoading || preparingAnalysis || loading || memorySaving || historyLoading || !canRead"><ArrowUp :size="22" /></button>
-        <button v-else class="composer-plus" type="button" aria-label="打开快捷操作" @click="showTools = !showTools"><Plus :size="25" /></button>
+        <button v-else-if="input.trim() || pendingFiles.length" class="send-message" type="submit" aria-label="发送消息" :aria-describedby="pendingFiles.length ? 'chat-attachment-upload-note' : undefined" :disabled="uploading || initialModelStatusLoading || preparingAnalysis || loading || memorySaving || historyLoading || !canRead"><ArrowUp :size="20" /></button>
+        <button v-else class="composer-plus" type="button" aria-label="打开快捷操作" :aria-expanded="showTools" @click="showTools = !showTools"><Plus :size="22" /></button>
       </form>
       <div v-if="pendingFiles.length" class="chat-upload-options">
-        <div v-if="visionOcrOptions.length" class="chat-upload-ocr-opt">
-          <label><input v-model="uploadWithOcr" type="checkbox">上传后立即使用 {{ selectedUploadOcrLabel }} 云端识别原件</label>
-          <details class="auth-details">
-            <summary>查看授权详情</summary>
-            <label v-if="visionOcrOptions.length > 1">识别服务
-              <select v-model="uploadOcrDestination">
-                <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}</option>
-              </select>
-            </label>
-            <p>接收地址：{{ uploadOcrDestination }}</p>
-            <p>勾选后将发送报告页面图片（PDF 会逐页转为图片）用于提取识别候选，原件可能含姓名与检验结果；未经核对不会写入可信健康档案。</p>
-          </details>
-        </div>
-        <p id="chat-attachment-upload-note" class="assistant-mode">{{ uploadWithOcr ? '将保存原件并立即发起云端识别，识别结果需核对后入档。' : '先归档原件。可在对话内发起云端识别或对照原件人工核对。' }}</p>
+        <p id="chat-attachment-upload-note" class="assistant-mode">{{ pendingUploadHint }}</p>
       </div>
       <div v-else-if="modelDestination" class="chat-send-mode">
         <div class="chat-mode-picker" role="group" aria-label="小康回复方式">
           <button type="button" :aria-pressed="replyMode === 'ai'" :disabled="sending || preparingAnalysis" @click="chooseReplyMode('ai')">{{ modelLabel }}</button>
           <button type="button" :aria-pressed="replyMode === 'local'" :disabled="sending || preparingAnalysis" @click="chooseReplyMode('local')">本地档案</button>
         </div>
-        <small>{{ replyMode === 'ai' ? '发送前确认' : '查看已保存档案' }}</small>
-        <button v-if="replyMode === 'ai' && agentFeatures['compare-reports']" type="button" class="secondary" :disabled="comparisonBusy || sending || loading || !canRead" @click="openComparison()">比较两份报告</button>
-        <button v-if="replyMode === 'ai' && agentFeatures['prepare-followup']" type="button" class="secondary" :disabled="comparisonBusy || sending || loading || !canRead"
-          @click="openComparison(undefined, '', [], 'prepare-followup')">准备复查</button>
+        <button
+          type="button"
+          class="chat-privacy-status-btn"
+          :class="{ 'is-standing': replyMode === 'ai' && aiPrivacy?.mode === 'standing' && standingCategoryShorts.length > 0, 'is-local': replyMode === 'local' || aiPrivacy?.mode === 'local_only' }"
+          aria-label="查看本次外发明细或管理 AI 授权"
+          @click="openPrivacyInspector()"
+        >
+          <Lock v-if="replyMode === 'local' || aiPrivacy?.mode === 'local_only'" :size="12" />
+          <ShieldCheck v-else :size="12" />
+          <span>{{ chatPrivacyLabel }}</span>
+        </button>
       </div>
       <p v-else class="assistant-mode">{{ modelStatus }}</p>
       <p v-if="comparisonBusy" class="assistant-mode" role="status">正在整理所选资料…</p>
+      </div>
     </div>
     <dialog ref="comparisonDialog" class="modal" :aria-label="comparisonDraft?.skill === 'prepare-followup' ? '复查准备任务' : '报告比较任务'" @cancel.prevent="closeComparison">
       <form v-if="comparisonDraft" @submit.prevent="submitComparison">
@@ -2002,30 +2721,84 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
         </div>
       </form>
     </dialog>
-    <dialog ref="consentDialog" class="modal" aria-label="确认发送给 AI" @cancel.prevent="finishAnalysis(null)">
+    <dialog ref="consentDialog" class="modal consent-dialog" aria-label="AI 资料使用授权" @cancel.prevent="finishAnalysis(null)">
       <template v-if="pendingAnalysis">
-        <h2>确认发送给 AI</h2>
-        <p v-if="consentScopeNotice" class="error" role="alert">{{ consentScopeNotice }}</p>
-        <p>成员：{{ memberName }}</p>
+        <header class="consent-head">
+          <h2>{{ aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured ? '确认本次外发资料' : 'AI 资料使用授权' }}</h2>
+          <span class="consent-member-chip"><ShieldCheck :size="14" />{{ memberName }}</span>
+        </header>
+        <p v-if="consentScopeNotice" class="consent-notice-banner" role="alert">{{ consentScopeNotice }}</p>
+        <p v-else-if="!aiPrivacy?.has_configured" class="consent-first-note">
+          首次使用请主动选择允许外发的资料类别（默认全部关闭）。开启持续授权后，新会话与新增同类报告无需重复弹窗，随时可在聊天栏或「我的 → 隐私与 AI 授权」撤回。
+        </p>
+        <p v-if="consentDialogError" class="error" role="alert">{{ consentDialogError }}</p>
         <p v-if="!looksLikePastedReport(pendingAnalysis.question)" class="chat-consent-question">{{ pendingAnalysis.question }}</p>
-        <template v-if="pendingAnalysis.ids.length || looksLikePastedReport(pendingAnalysis.question)">
-          <p>发送本次问题和报告的结构化结果。</p>
-          <ul v-if="pendingAnalysis.ids.length"><li v-for="id in pendingAnalysis.ids" :key="id">{{ reports.find(report => report.id === id)?.name || ('报告 #' + id) }}</li></ul>
-          <template v-if="canIncludeReportBackground">
+        <p class="consent-service-line">
+          <span>接收服务：<strong>{{ modelLabel }}</strong>（{{ outboundPreview?.destination || pendingAnalysis.destination }}）</span>
+          <small>用途：去标识化医学解读与健康咨询，自动剔除姓名与出生日期</small>
+        </p>
+
+        <div class="consent-scope-group" role="group" aria-label="选择允许外发的资料类别">
+          <label class="consent-check" :class="{ 'is-active': consentReportAnalysis, 'is-needed': pendingAnalysis.neededCategory === 'report_analysis' }">
+            <input type="checkbox" :checked="consentReportAnalysis" @change="onToggleChatConsentCategory('report_analysis', ($event.target as HTMLInputElement).checked)">
+            <div>
+              <strong>报告解读与健康问答 <span v-if="pendingAnalysis.neededCategory === 'report_analysis'" class="consent-need-tag">本次必选</span></strong>
+              <small>发送提问文本、同会话必要追问{{ pendingAnalysis.ids.length ? `及所选 ${pendingAnalysis.ids.length} 份报告的结构化指标` : '' }}。</small>
+            </div>
+          </label>
+          <template v-if="canIncludeHealthContext">
+            <label class="consent-check" :class="{ 'is-active': includeHistory, 'is-needed': pendingAnalysis.neededCategory === 'report_history' }">
+              <input type="checkbox" :checked="includeHistory" @change="onToggleChatConsentCategory('report_history', ($event.target as HTMLInputElement).checked)">
+              <div>
+                <strong>历史指标趋势 <span v-if="pendingAnalysis.neededCategory === 'report_history'" class="consent-need-tag">本次涉及</span></strong>
+                <small>附带该成员已核对受检者的相关历次测量与报告指标，用于趋势对照。</small>
+              </div>
+            </label>
+            <label class="consent-check" :class="{ 'is-active': includeHealthContext, 'is-needed': pendingAnalysis.neededCategory === 'health_context' }">
+              <input type="checkbox" :checked="includeHealthContext" @change="onToggleChatConsentCategory('health_context', ($event.target as HTMLInputElement).checked)">
+              <div>
+                <strong>健康档案背景 <span v-if="pendingAnalysis.neededCategory === 'health_context'" class="consent-need-tag">本次涉及</span></strong>
+                <small>附带已确认的病史、家族史、实际用药、过敏、医生目标与复查安排。</small>
+              </div>
+            </label>
+            <label class="consent-check" :class="{ 'is-active': includeLongTermMemory, 'is-needed': pendingAnalysis.neededCategory === 'long_term_memory' }">
+              <input type="checkbox" :checked="includeLongTermMemory" @change="onToggleChatConsentCategory('long_term_memory', ($event.target as HTMLInputElement).checked)">
+              <div>
+                <strong>长期记忆 <span v-if="pendingAnalysis.neededCategory === 'long_term_memory'" class="consent-need-tag">本次涉及</span></strong>
+                <small>附带该成员已确认的对话健康记忆，支持个体化问答。</small>
+              </div>
+            </label>
           </template>
-          <p v-else>核对原件的受检者后，可以结合这个成员的历史和健康档案。</p>
-        </template>
-        <label v-if="canIncludeHealthContext"><input v-model="includeHistory" type="checkbox"> 同时发送与问题相关的历史指标</label>
-        <label v-if="canIncludeHealthContext"><input v-model="includeHealthContext" type="checkbox"> 同时发送本次问题相关、已确认的健康档案（如病史、家族史或实际用药）</label>
-        <details class="auth-details">
-          <summary>查看授权详情</summary>
-          <p style="overflow-wrap:anywhere">接收服务：{{ outboundPreview?.destination || pendingAnalysis.destination }}</p>
-          <p v-if="!pendingAnalysis.ids.length && !looksLikePastedReport(pendingAnalysis.question)">默认仅发送本次问题；追问时可能附带最近同会话相关问题，科普问题只使用公开医学资料。</p>
-        </details>
-        <div v-if="outboundPreview || outboundPreviewLoading" class="chat-outbound-preview" role="region" aria-label="实际发送资料范围预览">
-          <strong>实际发送资料明细</strong>
-          <p v-if="outboundPreviewLoading && !outboundPreview" class="outbound-preview-note" role="status">正在核对本次将发送的个人资料范围…</p>
+          <p v-else-if="pendingAnalysis.ids.length" class="muted" style="margin:0;font-size:12px">
+            提示：核对报告原件受检者后，才可附加该成员的历史指标、健康档案与长期记忆。
+          </p>
+          <label v-if="!aiPrivacy?.has_configured && canWrite && visionOcrOptions.length" class="consent-check" :class="{ 'is-active': consentVisionOcr }">
+            <input type="checkbox" :checked="consentVisionOcr" @change="onToggleChatConsentCategory('vision_ocr', ($event.target as HTMLInputElement).checked)">
+            <div>
+              <strong>报告云端识别（推荐同时开启）</strong>
+              <small>后续上传体检报告图片或 PDF 时，直接由 {{ selectedUploadOcrLabel }}（{{ uploadOcrDestination }}）识别并解读。</small>
+            </div>
+          </label>
+        </div>
+
+        <div class="consent-summary-bar" role="region" aria-label="本次外发范围摘要">
+          <template v-if="outboundPreviewLoading && !outboundPreview">
+            <span role="status">正在核对本次将发送的资料范围…</span>
+          </template>
           <template v-else-if="outboundPreview">
+            <strong>本次外发：</strong>
+            <span>{{ consentSummaryItems.join(' · ') }}</span>
+          </template>
+          <template v-else>
+            <span>仅发送本次提问，不额外扩大个人档案范围。</span>
+          </template>
+        </div>
+        <details class="auth-details">
+          <summary>查看实际外发明细与校验摘要（scope_digest）</summary>
+          <p style="overflow-wrap:anywhere">接收服务：{{ outboundPreview?.destination || pendingAnalysis.destination }}</p>
+          <p v-if="outboundPreview?.scope_digest" class="consent-digest">范围校验摘要（scope_digest）：{{ outboundPreview.scope_digest }}</p>
+          <div v-if="outboundPreview" class="chat-outbound-preview" role="region" aria-label="实际发送资料范围预览">
+            <strong>实际发送资料明细</strong>
             <ul class="outbound-preview-list">
               <li v-if="outboundPreview.followup_questions.length">对话追问上下文：最近 {{ outboundPreview.followup_questions.length }} 条同会话问题</li>
               <li v-if="outboundPreview.reports.length">所选报告结构化结果（{{ outboundPreview.reports.length }}）：{{ outboundPreview.reports.map(row => `${row.name}${row.report_date ? '（' + row.report_date + '）' : ''}`).join('、') }}</li>
@@ -2055,14 +2828,195 @@ onUnmounted(() => { ++version; ++memberVersion; clearInterval(analysisPoll); cle
                 附加个人档案：本次不附带健康事实、文本记忆、历史报告或其他个人背景
               </li>
             </ul>
-          </template>
-        </div>
-        <div class="actions">
-          <button type="button" class="secondary" autofocus @click="finishAnalysis(null)">取消</button>
-          <button type="button" class="secondary" @click="finishAnalysis({})">仅在本地整理</button>
-          <button type="button" class="primary" @click="confirmConsentSend">确认发送</button>
+          </div>
+        </details>
+        <div class="consent-stacked-actions">
+          <button
+            v-if="aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured"
+            type="button"
+            class="primary"
+            :disabled="privacySaving"
+            @click="confirmConsentOnce"
+          >确认本次发送</button>
+          <button
+            type="button"
+            :class="aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured ? 'secondary' : 'primary'"
+            :disabled="privacySaving"
+            @click="confirmStandingAndSend"
+          >{{ privacySaving ? '正在保存…' : '开启所选持续授权并发送' }}</button>
+          <div class="consent-sub-actions">
+            <button
+              v-if="!(aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured)"
+              type="button"
+              class="secondary"
+              :disabled="privacySaving"
+              @click="confirmConsentOnce"
+            >仅本次发送</button>
+            <button type="button" class="secondary" :disabled="privacySaving" @click="finishAnalysis({})">仅本地处理</button>
+            <button type="button" class="secondary" :disabled="privacySaving" @click="finishAnalysis(null)">取消</button>
+          </div>
         </div>
       </template>
+    </dialog>
+
+    <dialog ref="uploadConsentDialog" class="modal consent-dialog" aria-label="报告识别与解读授权" @cancel.prevent="closeUploadConsent">
+      <header class="consent-head">
+        <h2>报告识别与解读授权</h2>
+        <span class="consent-member-chip"><ShieldCheck :size="14" />{{ memberName }}</span>
+      </header>
+      <p v-if="uploadConsentNotice" class="consent-notice-banner" role="alert">{{ uploadConsentNotice }}</p>
+      <p v-else class="consent-first-note">
+        请选择报告上传后的处理与授权范围（默认不开启）。开启持续授权后，上传报告并发送将直接完成识别与医学解读，无需重复确认。
+      </p>
+      <p v-if="uploadConsentError" class="error" role="alert">{{ uploadConsentError }}</p>
+      <div class="consent-scope-group" role="group" aria-label="报告处理授权类别">
+        <label v-if="visionOcrOptions.length" class="consent-check" :class="{ 'is-active': uploadConsentOcr }">
+          <input type="checkbox" :checked="uploadConsentOcr" @change="onToggleUploadConsent('vision_ocr', ($event.target as HTMLInputElement).checked)">
+          <div>
+            <strong>报告云端识别</strong>
+            <small>发送报告页面图片至 {{ selectedUploadOcrLabel }}（{{ uploadOcrDestination }}）提取日期与指标候选；未经人工核对不会写入正式档案。</small>
+          </div>
+        </label>
+        <label v-if="visionOcrOptions.length > 1 && uploadConsentOcr" class="privacy-subselect" style="margin:0 4px">
+          选择云端识别服务
+          <select v-model="uploadOcrDestination" :disabled="privacySaving">
+            <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}（{{ opt.destination }}）</option>
+          </select>
+        </label>
+        <label v-if="modelDestination" class="consent-check" :class="{ 'is-active': uploadConsentAnalysis }">
+          <input type="checkbox" :checked="uploadConsentAnalysis" @change="onToggleUploadConsent('report_analysis', ($event.target as HTMLInputElement).checked)">
+          <div>
+            <strong>报告解读与健康问答</strong>
+            <small>识别完成后自动将去标识化指标与提问发送至 {{ modelLabel }}（{{ modelDestination }}）生成医学解读。</small>
+          </div>
+        </label>
+        <template v-if="modelDestination && uploadConsentAnalysis">
+          <label class="consent-check" :class="{ 'is-active': uploadConsentHistory }">
+            <input type="checkbox" :checked="uploadConsentHistory" @change="onToggleUploadConsent('report_history', ($event.target as HTMLInputElement).checked)">
+            <div>
+              <strong>历史指标趋势（选填）</strong>
+              <small>首次上传自动解读仅看本单；在对话内核对受检者入档后，将按此授权自动结合历次指标分析趋势。</small>
+            </div>
+          </label>
+          <label class="consent-check" :class="{ 'is-active': uploadConsentHealthContext }">
+            <input type="checkbox" :checked="uploadConsentHealthContext" @change="onToggleUploadConsent('health_context', ($event.target as HTMLInputElement).checked)">
+            <div>
+              <strong>健康档案背景（选填）</strong>
+              <small>核对受检者入档后，自动结合已确认的病史、家族史、实际用药与过敏记录解读。</small>
+            </div>
+          </label>
+          <label class="consent-check" :class="{ 'is-active': uploadConsentMemory }">
+            <input type="checkbox" :checked="uploadConsentMemory" @change="onToggleUploadConsent('long_term_memory', ($event.target as HTMLInputElement).checked)">
+            <div>
+              <strong>长期记忆（选填）</strong>
+              <small>核对受检者入档后，自动结合该成员已确认的对话健康记忆回答。</small>
+            </div>
+          </label>
+        </template>
+      </div>
+      <div class="consent-stacked-actions">
+        <button type="button" class="primary" :disabled="privacySaving" @click="confirmUploadStandingAndSend">
+          {{ privacySaving ? '正在保存…' : '开启所选持续授权并直接识别解读' }}
+        </button>
+        <div class="consent-sub-actions">
+          <button type="button" class="secondary" :disabled="privacySaving" @click="confirmUploadOnceAndSend">仅本次识别解读</button>
+          <button type="button" class="secondary" :disabled="privacySaving" @click="confirmUploadLocalOnly">仅本地归档原件</button>
+          <button type="button" class="secondary" :disabled="privacySaving" @click="closeUploadConsent">取消</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog ref="privacyStatusDialog" class="modal consent-dialog privacy-inspector-dialog" aria-label="AI 资料使用状态与外发明细" @cancel.prevent="closePrivacyInspector">
+      <header class="consent-head">
+        <h2>AI 资料使用状态</h2>
+        <button type="button" class="icon-btn" aria-label="关闭状态面板" @click="closePrivacyInspector"><X :size="19" /></button>
+      </header>
+      <p v-if="privacyStatusNotice" class="message success" role="status">{{ privacyStatusNotice }}</p>
+      <p v-if="privacyStatusError" class="error" role="alert">{{ privacyStatusError }}</p>
+
+      <section class="inspector-card">
+        <div class="inspector-card-head">
+          <strong>{{ memberName }} · 当前授权策略</strong>
+          <span class="consent-member-chip">{{ chatPrivacyLabel }}</span>
+        </div>
+        <p v-if="aiPrivacy?.mode === 'standing' && standingCategoryShorts.length" class="inspector-desc">
+          已主动开启：<strong>{{ standingCategoryShorts.join('、') }}</strong>。在已授权类别与当前接收服务内，跨会话问答及新增报告可直接执行；超出类别、切换未授权成员或服务变更时将重新确认。
+        </p>
+        <p v-else-if="aiPrivacy?.mode === 'local_only'" class="inspector-desc">
+          当前设为<strong>仅在本地处理</strong>，不向任何云端识别或 AI 模型外发个人健康资料。
+        </p>
+        <p v-else class="inspector-desc">
+          当前为<strong>每次发送前确认</strong>，向云端 AI 发送资料前均会展示外发明细与校验摘要。
+        </p>
+        <div class="inspector-quick-modes">
+          <button
+            v-if="aiPrivacy?.mode !== 'confirm_each'"
+            type="button"
+            class="secondary"
+            :disabled="privacySaving || privacyRevoking"
+            @click="quickSwitchPrivacyMode('confirm_each')"
+          >切换为每次发送前确认</button>
+          <button
+            v-if="aiPrivacy?.mode !== 'local_only'"
+            type="button"
+            class="secondary"
+            :disabled="privacySaving || privacyRevoking"
+            @click="quickSwitchPrivacyMode('local_only')"
+          ><Lock :size="13" />切换为仅在本地处理</button>
+        </div>
+      </section>
+
+      <section class="inspector-card">
+        <div class="inspector-card-head">
+          <strong>{{ inspectedManifestMessage ? '该条回复外发明细' : '本次会话最近一次外发明细' }}</strong>
+          <small v-if="latestOutboundMessage?.outbound_manifest">{{ latestOutboundMessage.outbound_manifest.authorization_mode === 'standing' ? '持续分类授权' : '单次确认' }}</small>
+        </div>
+        <template v-if="latestOutboundMessage?.outbound_manifest">
+          <ul class="outbound-preview-list inspector-manifest-list">
+            <li>接收服务：<code>{{ latestOutboundMessage.outbound_manifest.destination }}</code></li>
+            <li v-if="latestOutboundMessage.outbound_manifest.scope_digest" class="consent-digest">
+              范围校验摘要（scope_digest）：{{ latestOutboundMessage.outbound_manifest.scope_digest }}
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.followup_turns">
+              同会话追问上下文：最近 {{ latestOutboundMessage.outbound_manifest.followup_turns }} 轮提问
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.reports.length">
+              外发结构化报告（{{ latestOutboundMessage.outbound_manifest.reports.length }}）：{{ latestOutboundMessage.outbound_manifest.reports.map(r => `${r.name}${r.date ? '（' + r.date + '）' : ''}`).join('、') }}
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.structured_facts.length">
+              健康档案事实（{{ latestOutboundMessage.outbound_manifest.structured_facts.length }}）：{{ latestOutboundMessage.outbound_manifest.structured_facts.join('；') }}
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.text_memories.length">
+              长期记忆（{{ latestOutboundMessage.outbound_manifest.text_memories.length }}）：{{ latestOutboundMessage.outbound_manifest.text_memories.join('；') }}
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.historical_count">
+              历史测量指标：共 {{ latestOutboundMessage.outbound_manifest.historical_count }} 条
+            </li>
+            <li v-if="latestOutboundMessage.outbound_manifest.other_background.length">
+              其他档案背景：{{ latestOutboundMessage.outbound_manifest.other_background.join('、') }}
+            </li>
+            <li v-if="!latestOutboundMessage.outbound_manifest.reports.length && !latestOutboundMessage.outbound_manifest.structured_facts.length && !latestOutboundMessage.outbound_manifest.text_memories.length && !latestOutboundMessage.outbound_manifest.historical_count && !latestOutboundMessage.outbound_manifest.other_background.length">
+              附加个人档案：仅发送提问文本，未附带报告、档案事实、历史指标或长期记忆
+            </li>
+          </ul>
+        </template>
+        <p v-else class="inspector-desc">当前对话尚未向云端 AI 发送过个人健康资料。</p>
+      </section>
+
+      <div class="consent-stacked-actions">
+        <button type="button" class="primary" @click="closePrivacyInspector(); emit('openPrivacy')">
+          管理分类授权设置（我的 → 隐私与 AI 授权）
+        </button>
+        <button
+          v-if="hasAnyPrivacyGrant"
+          type="button"
+          class="secondary privacy-revoke-btn"
+          :disabled="privacySaving || privacyRevoking"
+          @click="revokeStandingPrivacy"
+        >
+          <RotateCcw :size="14" />{{ privacyRevoking ? '正在撤回…' : `一键撤回${memberName}的全部持续授权` }}
+        </button>
+      </div>
     </dialog>
     <dialog ref="chatVisionDialog" class="modal" aria-label="确认发送原件进行云端识别" @cancel.prevent="closeChatVisionOcr">
       <template v-if="chatVisionReport">

@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from typing import Literal
 
-from backend.indicator_catalog import canonical_unit
+from backend.indicator_catalog import CATALOG, canonical_unit
 from backend.medical_context import (
     ALIAS_CODES, ANALYTE, FOLLOWUP_KEY, READING, SAME_DAY_RECHECK, comparison_calculations, matches_value, observation_windows, report_measurements,
     report_near_boundaries, report_non_hdl, rounding_tolerance, validate_report_answer,
@@ -319,6 +319,9 @@ def review_blocks(blocks, evidence, question, hints, call):
         '人群参考、治疗决定和当前建议的具体监测安排（天数、开始时间、每天次数、时段或复查周期）。'
         '每项必须给 block、claim、kind（diagnosis/exclusion/risk_tier/diagnostic_boundary/population_reference/'
         'followup_interval/treatment）。否定能确诊、建议核对资料、报出已登记的安排或原始读数不属于这些肯定用法；'
+        '仅客观陈述本报告的实测数值、报告自带参考范围及「高于/低于报告参考范围」「血脂/肝酶/尿酸升高或偏高」等化验异常表现'
+        '（未作出确定疾病确诊、未引入指南诊断切点或个体目标值）也不属于 diagnosis、diagnostic_boundary 或 population_reference；'
+        '仅原样转述「报告附带参考目标」中的分级目标参考表（标注 [REPORT-数字] 且明确未给个人定级、未指定个人目标）也不属于 risk_tier、diagnostic_boundary 或 treatment；'
         '仅转述已授权家族病史并作一般性易感提示（且未赋予个人明确风险等级、未诊断）也不属于 risk_tier 或 diagnosis。'
         '没有错误或用法时返回空数组。'
     ) + REPORT_PROVENANCE_GUIDANCE
@@ -332,8 +335,10 @@ def review_blocks(blocks, evidence, question, hints, call):
                             for slot, (index, claim, phrase, _) in enumerate(entries)]
         instructions += (
             ' observation_scope 标记有采样覆盖实际断言的段落，填写 block 和 kind（observed_only、unsupported），'
-            'unsupported 给原句 quote。time_checks 按 slot、block 核对给出的时间，kind 为 observation（测量时点）、'
-            'context（已有资料）、personal_followup、conditional_followup 或 unsupported。'
+            'unsupported 给原句 quote。'
+            '若「待分类时间表达」非空，JSON 中必须额外包含 time_checks 数组，并逐一对每个 slot 填 {"slot":编号,"block":段落号,"kind":类型}：'
+            '测量时点填 observation，引自健康记忆/历史病史/既往报告背景的时间（如“近半年”）填 context，'
+            '已登记复查填 personal_followup，条件性复查填 conditional_followup，无依据复查周期填 unsupported。'
             '复查周期提供对应临床审核的 source 编号，未知条件应明确说明。')
     payload = json.dumps(data,
                          ensure_ascii=False, separators=(',', ':'))
@@ -503,14 +508,78 @@ def report_abnormal_findings(context):
             if row['finding'] in ('高于报告参考范围', '低于报告参考范围') and row['value'] is not None]
 
 
+def report_linked_coindicators(context, findings, evidence):
+    """Deterministically surface clinically linked same-panel co-indicators for abnormal findings."""
+    report = context.get('当前报告')
+    if not report or context.get('所选报告') or not findings:
+        return []
+    abnormal_codes = {row.get('code') for row in findings if row.get('code')}
+    abnormal_groups = {CATALOG[code]['group'] for code in abnormal_codes if code in CATALOG}
+    if not abnormal_groups:
+        return []
+    confirmed = report.get('本报告已确认指标', ())
+    confirmed_codes = {row['code'] for row in confirmed}
+    rows = [*confirmed, *(row for row in report.get('OCR指标候选', ())
+             if row['code'] not in confirmed_codes and not (row.get('quality_issues') or row.get('conflicts_with'))
+             and row.get('status') != 'suspicious')]
+    report_ref = next((key for key, identifier in evidence.get('报告证据', {}).items()
+                       if identifier == report.get('报告编号')), None)
+    tag = f' [{report_ref}]' if report_ref else ''
+    items = []
+    seen_codes = set()
+    # Prioritize ApoB / TC / TG / HDL-C when lipid panel is abnormal, otherwise preserve panel order.
+    priority = {'apob': 0, 'tc': 1, 'hdl': 2, 'tg': 3, 'sdldl': 4, 'apoa1': 5, 'apoe': 6}
+    panel_rows = [
+        row for row in rows
+        if row.get('code') in CATALOG and row['code'] not in abnormal_codes
+        and CATALOG[row['code']]['group'] in abnormal_groups
+        and row.get('value') is not None
+    ]
+    panel_rows.sort(key=lambda r: (priority.get(r['code'], 50), r['name']))
+    for row in panel_rows:
+        if row['code'] in seen_codes:
+            continue
+        seen_codes.add(row['code'])
+        unit = f" {row['unit']}" if row.get('unit') else ''
+        low, high = row.get('reference_low'), row.get('reference_high')
+        if low is not None and high is not None:
+            ref = f'，报告参考范围 {low:g}–{high:g}{unit}'
+        elif high is not None:
+            ref = f'，报告参考上限 {high:g}{unit}'
+        elif low is not None:
+            ref = f'，报告参考下限 {low:g}{unit}'
+        else:
+            ref = ''
+        items.append(f"{row['name']} {row['value']:g}{unit}{ref}（{row.get('finding') or '报告参考范围内'}）{tag}")
+    if '血脂' in abnormal_groups:
+        for calc in evidence.get('当前报告', {}).get('计算指标', ()):
+            if calc.get('名称') == '非HDL-C' and calc.get('计算值') is not None:
+                items.append(
+                    f"非HDL-C（计算值）{calc['计算值']:g} {calc.get('单位', 'mmol/L')}"
+                    f"（后端按 {calc.get('公式', '总胆固醇 − HDL-C')} 推导计算，非实验室直接实测，原报告未提供参考范围）"
+                )
+    return items
+
+
 def missing_readings(text, findings):
     missing = {(row.get('id'), row['name']): row for row in findings}
-    for claim in citation_claims(text.replace('**', '').replace('`', '')):
+    clean = text.replace('**', '').replace('`', '')
+    active_codes = set()
+    for claim in citation_claims(clean):
         names = list(ANALYTE.finditer(claim))
+        claim_codes = {c for n in names if not n.group('non_hdl') for c in ALIAS_CODES.get(n[0].casefold(), ())}
+        if claim_codes:
+            canonical_names = {CATALOG[c]['name'] for c in claim_codes if c in CATALOG}
+            active_codes = claim_codes if len(canonical_names) == 1 else set()
+        elif re.match(r'^\s*#{1,6}\s+', claim):
+            active_codes = set()
         for i, name in enumerate(names):
             codes = ALIAS_CODES.get(name[0].casefold(), ())
             tail = claim[name.end():names[i + 1].start() if i + 1 < len(names) else None]
-            reading = READING.match(tail.lstrip(' |（('))
+            tail = re.sub(
+                r'^[\s|（()）\[\]【】*:：]*(?:(?:本次|该次)?(?:实测值|实测数值|测定值|检测值|检测结果|实测结果|结果|读数|数值|水平)?[\s:：为是]*)',
+                '', tail)
+            reading = READING.match(tail)
             if not codes or not reading or reading['value'] is None:
                 continue
             unit = canonical_unit(reading['unit'] or '')
@@ -520,6 +589,19 @@ def missing_readings(text, findings):
                 if shared and (unit or not row['unit']) and any(matches_value(
                         {**row, 'code': code}, 'value', reading['value'], unit, tolerance) for code in shared):
                     missing.pop((row.get('id'), row['name']), None)
+        if not names and active_codes:
+            if labeled := re.search(
+                r'(?:实测值|实测数值|测定值|检测值|检测结果|实测结果|读数)\s*(?:[:：]|为|是)?\s*'
+                r'(?P<approx>大约|约)?\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>[A-Za-zμµ/%^0-9.²¹⁹·\-]+)?',
+                claim, re.I,
+            ):
+                unit = canonical_unit(labeled['unit'] or '')
+                tolerance = rounding_tolerance(labeled['value']) if labeled['approx'] else 1e-7
+                for row in findings:
+                    shared = active_codes & (ALIAS_CODES.get(row['name'].casefold(), ()) if not row.get('code') else {row['code']})
+                    if shared and (unit or not row['unit']) and any(matches_value(
+                            {**row, 'code': code}, 'value', labeled['value'], unit, tolerance) for code in shared):
+                        missing.pop((row.get('id'), row['name']), None)
     return list(missing.values())
 
 
@@ -542,13 +624,14 @@ def report_generation(context):
         return prompt, model_evidence(context)
     if context.get('交互模式') == 'report_followup':
         prompt = (
-            '你是小康，正在针对用户已绑定的一份体检/检验报告回答具体追问。'
-            '请直接围绕用户本次问题给出清晰、有针对性的回答，不要重复整份报告的固定解读模板，也不要逐项复述与本次问题无关的正常指标。'
-            '如果用户询问还有哪些指标值得关注，优先聚焦本报告中超出参考范围、临界边界或与原件临床诊断/备注相关的指标，逐项给出实测值、单位、报告参考区间及简明临床意义。'
+            '你是小康，正在和用户围绕这份已经解读过的体检/检验报告进行自然对话。'
+            '请第一句话就直接、自然、有温度地正面回应用户本轮问的具体问题（如追问严不严重、要不要吃药、饮食运动怎么注意、为什么升高、该怎么复查等，均只围绕该具体问题展开，不要重新自我介绍「你好，我是小康」），'
+            '严禁重新套用整份报告的固定解读大纲，不要再次从头复述原件页眉备注或逐项罗列与本轮问题无关的正常指标。'
+            '如果用户询问还有哪些指标值得关注，优先聚焦本报告中超出参考范围、临界边界或与原件临床诊断/备注相关的指标，逐项给出带单位的实测值、报告参考区间及简明临床意义。'
             '如果用户询问某项指标在参考范围内却有临床诊断或异常提示的原因，请结合原件临床备注、参考区间与个体化控制目标的区别作针对性解释。'
-            '严格遵循医学安全与溯源边界：不凭化验单确诊或排除疾病，不编造数值或参考范围，不使用缺乏依据的严重程度保证或非医学臆测表述，不给出无依据的具体复查周期。'
-            '区分原报告数据依据（用 [REPORT-xxx] 标注，仅支撑报告内数值、参考范围和原件备注）与临床医学解释依据（仅引用已提供的 [KB-xxx]）。'
-            '涉及已授权的历史记录、病史或实际用药时结合说明并注明来源；未提供或未授权的资料直接说明缺少哪些信息。按论点分段，段落之间留空行。'
+            '严格遵循医学安全与溯源边界：不凭化验单确诊或排除疾病，不编造数值或参考范围，不使用缺乏依据的严重程度保证（如「问题不大」「通常较轻」）或非医学臆测表述，不给出无依据的具体复查周期；数值与单位自然合并书写，严禁出现「总白蛋白」等错误指标名或为后端计算指标（如非HDL-C）赋予报告未提供的参考范围。'
+            '区分原报告数据依据（用 [REPORT-xxx] 标注，仅支撑报告内数值、参考范围和原件备注）与临床医学解释依据（重要医学结论须引用已提供的 [KB-xxx]）。'
+            '涉及已授权的历史记录、病史或实际用药时结合说明并注明来源；未提供或未授权的资料简明说明缺少哪些信息。篇幅精炼，按论点分段，段落之间留空行。'
         ) + CITATION_PROMPT
         return prompt, model_evidence(context)
     prompt = report_interpretation_prompt() + CITATION_PROMPT
@@ -585,7 +668,10 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
     findings = report_abnormal_findings(context) if question == DEFAULT_REPORT_QUESTION and not structured else []
     if findings:
         evidence['本报告需逐项解读的异常'] = [describe_reading(row, evidence) for row in findings]
-        system += ('综合解读逐项写明重点异常的实测值和单位、报告参考范围及支持的临床意义。'
+        if coindicators := report_linked_coindicators(context, findings, evidence):
+            evidence['本报告异常同组重点关联指标'] = coindicators
+        system += ('综合解读在「重点异常指标」下为每项异常写明清晰的指标名称标题（如 `1. **指标名称**`），紧跟带单位的实测值（数值与单位合并书写，避免「实测值 3.5 mmol/L，单位 mmol/L」式重复）、准确的原报告参考范围及有 [KB-数字] 支持的临床意义，勿出现缺少指标标题的孤立「实测数值：...」段落。'
+                   '严格照录结构化数据中的实测数值和参考范围上下界，切勿修改小数点或编造参考范围。'
                    '引用指南界值时在同一句注明适用的人群或条件。缺少疾病分层资料时仍保留已证实的数值对照。')
     preview = None
     event('context_ready', reports=len(context.get('所选报告') or [context['当前报告']]),
@@ -593,8 +679,14 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
           medication_plans=len(context['同一成员的个体化背景']['用药计划']))
     hard_report_errors = {
         '报告已有该项实测值却称未提供', '范围内指标被描述为异常', '指标单位换算错误或两种单位无法可靠换算',
-        '实验室参考界限与报告不符', '未注明空腹的葡萄糖结果被写成空腹实测值', '未注明测量场所的血压记录被写成家庭血压',
+        '实验室参考界限与报告不符', '同一回答内部参考范围存在矛盾', '非HDL-C的数值与报告计算不符',
+        '计算指标非HDL-C在原报告中未提供参考范围',
+        '指标名称不准确：请区分总蛋白、白蛋白、球蛋白与白球比，勿使用「总白蛋白」',
+        '未注明空腹的葡萄糖结果被写成空腹实测值', '未注明测量场所的血压记录被写成家庭血压',
     }
+
+    def is_hard_report_error(reason):
+        return bool(reason and (reason in hard_report_errors or reason.startswith('回答包含没有来源支持的')))
 
     def report_value_issue(text):
         ok, reason = validate_report_answer(text, context)
@@ -614,7 +706,7 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
             if reason := detector(text):
                 return reason
         reason = report_value_issue(text)
-        return reason if reason in hard_report_errors else None
+        return reason if is_hard_report_error(reason) else None
 
     def check(passages, strict=False, linked=None):
         hints, invalid, carried = {}, [], []
@@ -623,7 +715,7 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
             # reviewer still receives context for compound and nuanced claims.
             detectors_with_errors = [(detector, reason) for detector in detectors if (reason := detector(passage))]
             report_issue = report_value_issue(passage)
-            if report_issue in hard_report_errors:
+            if is_hard_report_error(report_issue):
                 detectors_with_errors.append((report_value_issue, report_issue))
             elif report_issue:
                 hints[i] = report_issue
@@ -638,6 +730,10 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
                     if finding.quote in passage:
                         carried.append(finding.model_copy(update={'block': i}))
                         hints.setdefault(i, finding.reason)
+        if len(passages) > 1:
+            whole_issue = report_value_issue('\n\n'.join(passages))
+            if whole_issue == '同一回答内部参考范围存在矛盾':
+                invalid.append(Finding(block=len(passages) - 1, kind='source_check', reason=whole_issue, quote=None))
         invalid_hints = {finding.block: finding.reason for finding in invalid}
         if strict and (hints or invalid):
             return Review(issues=[*invalid, *(Finding(block=i, reason=reason, kind='source_check')
@@ -837,21 +933,23 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
         return prune_empty_markdown_structure(dedupe_paragraph_citations(draft))
 
     safe = retain(blocks, review)
+    missing_after_prune = missing_readings('\n\n'.join(safe), findings) if findings else []
     for kind in {finding.kind for finding in review.issues}:
         event(kind, blocks=sorted({finding.block for finding in review.issues if finding.kind == kind}))
     failure_stage = review.issues[0].kind if review.issues else 'repair_failed'
     # Localizable errors can be removed without re-generating and re-reviewing
     # the whole report. One repair is kept for missing analysis or an unbound block.
-    if missing or not safe or any(not finding.quote for finding in review.issues):
+    if missing or missing_after_prune or not safe or any(not finding.quote for finding in review.issues):
         original = review.issues
         try:
             event('repair_start', count=len(original))
             targets = [{'段落': finding.block, '问题': finding.reason,
                         '需核对句': finding.quote or blocks[finding.block]} for finding in original]
+            pending_findings = list({(row.get('id'), row['name']): row for row in (*missing, *missing_after_prune)}.values())
             raw = generate(system + '修订报告。保留已核实的事实与独立解释，只纠正列出的声明及补足缺少的项目。',
                            history, question, report_analysis=True,
                            evidence={**evidence, '已核对内容': safe, '需处理的声明': targets,
-                                     '待补足的异常': [describe_reading(row, evidence) for row in missing]})
+                                     '待补足的异常': [describe_reading(row, evidence) for row in pending_findings]})
             revised = report_sections(validated_model_text(raw))
             revised_review = check(revised)
             # A finding on either draft still applies to the same verbatim claim.

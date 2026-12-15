@@ -249,8 +249,27 @@ def output_details(evidence):
                      'origin': row.get('evidence_type') or origin,
                      **({'original': row['原报告读数']} if '原报告读数' in row else {})})
     clinical = [row for row in evidence.get('临床审核与对照', []) if row['measurement'] in reading_ids]
-    return {'version': VERSION, 'readings': rows, 'calculations': evidence.get('历史变化计算', []),
-            'clinical_comparisons': clinical}
+    clinical_notes = [
+        {'report_id': report.get('报告编号'), 'note': report['原件临床备注']}
+        for report in reports if report.get('原件临床备注')
+    ]
+    derived = [
+        {
+            'report_id': report.get('报告编号'),
+            'name': calc['名称'],
+            'value': calc['计算值'],
+            'unit': calc.get('单位', ''),
+            'formula': calc.get('公式', ''),
+        }
+        for report in reports for calc in report.get('计算指标', ())
+        if calc.get('名称') and calc.get('计算值') is not None
+    ]
+    return {
+        'version': VERSION, 'readings': rows, 'calculations': evidence.get('历史变化计算', []),
+        'clinical_comparisons': clinical,
+        **({'clinical_notes': clinical_notes} if clinical_notes else {}),
+        **({'derived_calculations': derived} if derived else {}),
+    }
 
 
 def visible_reading(passages, evidence):

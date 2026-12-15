@@ -424,13 +424,14 @@ const displayTime = (value?: string | null) => value
             <button class="plan-detail-button" :aria-expanded="detail === plan.id" @click="detail = detail === plan.id ? undefined : plan.id">
               <strong>{{ plan.title }}</strong><span>{{ plan.kind }} · {{ group.title }}</span>
             </button>
-            <p class="goal-meta">{{ frequencyLabel(plan.weekdays) }} · 已记录 {{ plan.statistics?.recorded ?? 0 }}/{{ plan.statistics?.scheduled ?? 0 }} 次
+            <p class="goal-meta">{{ frequencyLabel(plan.weekdays) }}{{ plan.target_amount != null ? ' · 目标 ≥ ' + plan.target_amount + (plan.target_unit || '') : '' }} · 已记录 {{ plan.statistics?.recorded ?? 0 }}/{{ plan.statistics?.scheduled ?? 0 }} 次
               · 下次 {{ nextScheduled(plan) }}
               <span v-if="plan.statistics?.goal_assessed"> · 达标 {{ rate(plan.statistics.goal_rate) }}</span>
             </p>
+            <p v-if="plan.note && detail !== plan.id" class="plan-note-brief">{{ plan.note }}</p>
             <div class="plan-actions">
-              <button class="text-link" @click="detail = detail === plan.id ? undefined : plan.id">{{ detail === plan.id ? '收起详情' : '查看详情' }}</button>
-              <button v-if="canManage && plan.status !== 'archived'" class="text-link" @click="menuPlan = plan">更多操作</button>
+              <button class="text-link" @click="detail = detail === plan.id ? undefined : plan.id">{{ detail === plan.id ? '收起配置与依据' : '日期与详情' }}</button>
+              <button v-if="canManage && plan.status !== 'archived'" class="text-link" @click="menuPlan = plan">编辑与更多</button>
             </div>
             <div v-if="detail === plan.id" class="plan-stack">
               <p>计划周期 {{ plan.start }} 至 {{ plan.end }}</p>
@@ -531,59 +532,60 @@ const displayTime = (value?: string | null) => value
 </template>
 
 <style scoped>
-.plan-actions button[aria-pressed=true]{border:1px solid #476bd1;background:#eaf0ff;color:#1943a4}
-.undo-toast{position:fixed;bottom:calc(80px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:30;background:#fff;box-shadow:0 3px 18px #30265033;border-radius:12px;padding:2px 14px;white-space:nowrap}
+.plan-actions button[aria-pressed=true]{border:1px solid var(--accent, #2563eb);background:var(--accent-soft, #eef4ff);color:var(--accent-hover, #1d4ed8)}
+.undo-toast{position:fixed;bottom:calc(76px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:30;background:#fff;border:1px solid var(--border-subtle, #e3e8f0);box-shadow:var(--shadow-md, 0 8px 24px rgba(15,23,42,.12));border-radius:12px;padding:4px 16px;white-space:nowrap}
 .plan-center,.plan-stack,.plan-task{display:grid;gap:12px;min-width:0}
-.plan-center{--plan-gap:12px;--plan-control:40px;--plan-radius:14px;--plan-muted:#615d79;--plan-title:17px;--plan-body:14px;font-size:var(--plan-body);padding-bottom:16px;overflow-wrap:anywhere}
+.plan-center{--plan-gap:14px;--plan-control:40px;--plan-radius:16px;--plan-muted:var(--text-muted, #7b8496);--plan-title:17px;--plan-body:14px;font-size:var(--plan-body);padding-bottom:16px;overflow-wrap:anywhere}
 .plan-center .card{margin:0;border-radius:var(--plan-radius);padding:var(--plan-gap);min-width:0}
 .plan-center h2,.plan-center h3,.plan-center p{margin:0}
-.plan-center h2{font-size:var(--plan-title)}
-.plan-center h3{font-size:15px}
+.plan-center h2{font-size:var(--plan-title);font-weight:600}
+.plan-center h3{font-size:15px;font-weight:600}
 .plan-center label{display:grid;gap:5px;min-width:0}
 .plan-center input,.plan-center select,.plan-center textarea{width:100%;min-width:0}
 .plan-center .muted{color:var(--plan-muted)}
 .plan-center button,.plan-center input:not([type=checkbox]):not([type=radio]),.plan-center select{min-height:var(--plan-control)}
 .plan-tabs,.plan-heading,.plan-actions{display:flex;align-items:center;gap:8px;min-width:0}
-.plan-tabs{border-radius:14px;padding:4px;background:#e4e4f7}
-.plan-tabs button{flex:1;justify-content:center;border:0;background:transparent;color:#514d72}
-.plan-tabs button[aria-current]{color:#205ce8;background:#fff;border-radius:10px;font-weight:700}
+.plan-tabs{border-radius:12px;padding:3px;background:var(--bg-subtle, #f1f4f9)}
+.plan-tabs button{flex:1;justify-content:center;border:0;background:transparent;color:var(--text-secondary, #4e5969)}
+.plan-tabs button[aria-current]{color:var(--accent, #2563eb);background:#fff;border-radius:9px;font-weight:600}
 .plan-heading{justify-content:space-between}
 .plan-heading>div{min-width:0}
 .plan-actions{flex-wrap:wrap}
-.plan-hero{display:grid;gap:8px;background:#f4f4ff}
-.plan-hero p{margin-top:2px;color:#514d72;font-size:13px}
-.plan-hero progress{width:100%;height:7px;accent-color:#5752ca}
-.hero-rate{display:grid;text-align:right;color:#4c42bd}
-.hero-rate strong{font-size:24px;line-height:1.15}
-.hero-rate small{font-size:11px}
-.plan-summary{display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e6e3f4;padding-top:8px}
-.plan-summary span{display:grid;gap:2px;font-size:11px;color:#615d79}
-.plan-summary b{color:#352e76;font-size:13px}
-.goal-meta,.task-result,.due-hint{font-size:12px;color:#4f4990}
-.due-hint{display:inline-flex;align-items:center;gap:3px}
-.task-group summary{cursor:pointer;min-height:34px;line-height:34px;font-size:13px;color:#514d72}
+.plan-hero{display:grid;gap:8px;background:linear-gradient(155deg,#ffffff 55%,#f3f7ff 100%)}
+.plan-hero p{margin-top:2px;color:var(--text-secondary, #4e5969);font-size:13px}
+.plan-hero progress{width:100%;height:7px;accent-color:var(--accent, #2563eb)}
+.hero-rate{display:grid;text-align:right;color:var(--accent, #2563eb)}
+.hero-rate strong{font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums}
+.hero-rate small{font-size:11px;color:var(--text-muted, #7b8496)}
+.plan-summary{display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--border-subtle, #e3e8f0);padding-top:10px}
+.plan-summary span{display:grid;gap:2px;font-size:11px;color:var(--text-muted, #7b8496)}
+.plan-summary b{color:var(--text-primary, #141824);font-size:14px}
+.goal-meta,.task-result,.due-hint{font-size:12px;color:var(--text-secondary, #4e5969)}
+.plan-note-brief{font-size:13px;color:var(--text-secondary, #4e5969);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.due-hint{display:inline-flex;align-items:center;gap:3px;color:var(--tone-warn-fg, #b45309)}
+.task-group summary{cursor:pointer;min-height:34px;line-height:34px;font-size:13px;font-weight:500;color:var(--text-secondary, #4e5969)}
 .task-group summary small{margin-left:4px}
-.task-list{display:grid;gap:6px}
-.plan-center .compact-task{padding:7px 10px;gap:7px}
+.task-list{display:grid;gap:8px}
+.plan-center .compact-task{padding:10px 12px;gap:6px}
 .task-main{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 8px}
 .task-main h3{width:100%;font-size:14px}
 .plan-center .task-title{display:block;min-height:0;color:inherit;border:0;background:none;padding:0;text-align:left;font-weight:inherit;overflow-wrap:anywhere}
-.task-action{flex:none;padding:5px 10px;white-space:nowrap;font-size:12px;min-width:44px}
-.plan-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}
-.plan-calendar button{position:relative;min-width:0;padding:2px;justify-content:center;border:0;background:#f4f3fb;border-radius:8px}
-.plan-calendar button[aria-pressed=true]{background:#205ce8;color:white}
-.plan-calendar button.outside{opacity:.58}
-.calendar-weekday,.plan-empty{color:#666381}
-.plan-calendar button span{position:absolute;bottom:3px;width:5px;height:5px;border-radius:50%}
-.calendar-legend{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--plan-muted);font-size:11px}.calendar-legend span::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:3px}
-.plan-calendar .done span,.calendar-legend .done::before{background:#21a06c}
-.plan-calendar .recorded span,.calendar-legend .recorded::before{background:#7789ff}
-.plan-calendar .pending span,.calendar-legend .pending::before{background:#e18322}
-.plan-calendar .scheduled span,.calendar-legend .scheduled::before{background:#8e8da5}
+.task-action{flex:none;padding:6px 12px;white-space:nowrap;font-size:12px;min-width:54px}
+.plan-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.plan-calendar button{position:relative;min-width:0;min-height:42px;padding:2px;justify-content:center;border:0;background:var(--bg-subtle, #f1f4f9);border-radius:10px;color:var(--text-primary, #141824);font-weight:500}
+.plan-calendar button[aria-pressed=true]{background:var(--accent, #2563eb);color:#fff}
+.plan-calendar button.outside{opacity:.48}
+.calendar-weekday,.plan-empty{color:var(--text-muted, #7b8496)}
+.plan-calendar button span{position:absolute;bottom:4px;width:5px;height:5px;border-radius:50%}
+.calendar-legend{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--plan-muted);font-size:11px}.calendar-legend span::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px}
+.plan-calendar .done span,.calendar-legend .done::before{background:#10b981}
+.plan-calendar .recorded span,.calendar-legend .recorded::before{background:#3b82f6}
+.plan-calendar .pending span,.calendar-legend .pending::before{background:#f59e0b}
+.plan-calendar .scheduled span,.calendar-legend .scheduled::before{background:#94a3b8}
 .plan-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .plan-back{justify-self:start}
-.plan-detail-button{display:grid;gap:4px;justify-items:start;text-align:left;background:transparent;border:0;padding:0;color:inherit}
-.plan-detail-button span,.plan-history span{display:block;color:#666381;font-size:13px}
+.plan-detail-button{display:grid;gap:3px;justify-items:start;justify-content:start;justify-self:start;width:100%;text-align:left;background:transparent;border:0;padding:0;color:inherit}
+.plan-detail-button span,.plan-history span{display:block;color:var(--text-muted, #7b8496);font-size:12px}
 .plan-history{display:grid;gap:8px;margin:0;padding-left:20px}
 .plan-task form{padding:10px 0}
 .plan-center h2 svg{vertical-align:text-bottom}

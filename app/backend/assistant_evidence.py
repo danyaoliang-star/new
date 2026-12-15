@@ -7,7 +7,7 @@ from backend.fact_provenance import medication_plan_requested, medication_record
 from backend.health_trends import comparison_kind, measurement_groups
 from backend.indicator_catalog import MEASUREMENT_UNIT, canonical_unit
 from backend.medical_context import (
-    CHANGE, UNSAFE_MEDICATION_DIRECTIVE, UNSAFE_UNQUALIFIED_SELF_MEDICATION,
+    CHANGE, LAB_BOUND, LAB_RANGE, UNSAFE_MEDICATION_DIRECTIVE, UNSAFE_UNQUALIFIED_SELF_MEDICATION,
     matches_value, rounding_tolerance,
 )
 from backend.report_time_support import indicator_codes as _indicator_codes
@@ -65,7 +65,7 @@ _OPERATORS = {'≥': '>=', '≤': '<=', '不低于': '>=', '不少于': '>=', '�
               '不高于': '<=', '不超过': '<=', '至多': '<=', '低于': '<', '小于': '<', '不到': '<',
               '高于': '>', '大于': '>', '超过': '>'}
 _REFERENCE_WORDS = re.compile(r'参考(?:范围|区间|上限|下限|界限|界值|阈值|值)|正常(?:范围|区间|上限|下限)|常用界限')
-_CLASSIFIED_READING = re.compile(r'(?:高于|低于)(?:(?:本次|该次)?报告(?:标注的?)?)?参考(?:范围|区间|上限|下限)|'
+_CLASSIFIED_READING = re.compile(r'(?:高于|低于)(?:(?:本次|该次)?(?:报告)?(?:标注的?)?)?参考(?:范围|区间|上限|下限)|'
                                  r'(?:高于|低于|处于|位于|在|仍属|属于|提示|判定为|为|是)\s*(?:\*\*)?(?:(?:健康)?(?:成人|成年(?:人)?|常规|一般|常见|人群|实验室)(?:的)?){0,3}'
                                  r'(?:正常|异常|偏高|偏低|升高|降低|参考范围内|参考区间内|(?:较为|比较)?理想)')
 _RANGE_UNCERTAIN = re.compile(r'(?:无法|未能|尚不能|不能|不足以|不宜|未给出|未注明|不代表|未提供|是否|先核对)'
@@ -90,8 +90,8 @@ _DIMENSION_CLAIM = re.compile(
 _CONDITION_UNCERTAINTY = re.compile(r'(?:无法|不能|未能|尚难|尚不能|不等于|不代表|可能|是否|问清|核对|确认|若|如果)[^。；，,]{0,13}$')
 _PERSONAL_RISK = re.compile(
     r'(?:您|你|该成员|这位(?:患者|成员)|本次报告).{0,16}(?:属于|已(?:达到|归为)|是|判定为|直接归为|处于)[：:\s]*(?:心血管)?'
-    r'(?:极高危|超高危|很高危|高危|中危|低危)(?:人群|患者|组|风险)?|'
-    r'^(?:个人|总体|心血管)?风险(?:分层|等级)[：:\s]+(?:极高危|超高危|高危|中危|低危)')
+    r'(?:极高危|超高危|很高危|高危|低中危|中低危|中危|低危)(?:人群|患者|组|风险)?|'
+    r'^(?:个人|总体|心血管)?风险(?:分层|等级)[：:\s]+(?:极高危|超高危|高危|低中危|中低危|中危|低危)')
 _PERSONAL_DIAGNOSIS = re.compile(
     r'(?:您|你|该成员|这位(?:患者|成员)|本次报告).{0,12}(?:已确诊|可确诊|可以确诊|明确诊断为|可诊断为|已经患有|确诊为)'
     r'|^(?:临床)?诊断[：:\s]+(?:糖尿病|高血压|肾病|甲亢|甲减|贫血)')
@@ -99,16 +99,16 @@ _PERSONAL_DIAGNOSIS = re.compile(
 # or rule out a disease. Keep this deterministic gate for explicit exclusions.
 _RISK_EXCLUSION = re.compile(
     r'(?P<verb>已经排除|已排除|排除了|排除|去掉了?|剔除了?)'
-    r'[^，,。；;]{0,14}(?:极高危|超高危|高危|中危|低危|心血管疾病|冠心病|高血压|糖尿病|脂肪肝|肝病病因|肝病|胆汁淤积(?!型|模式)|肝细胞损伤(?!型|模式))|'
-    r'不(?:再)?属于[^，,。；;]{0,10}(?:极高危|超高危|高危|中危|低危)')
+    r'[^，,。；;]{0,14}(?:极高危|超高危|高危|低中危|中低危|中危|低危|心血管疾病|冠心病|高血压|糖尿病|脂肪肝|肝病病因|肝病|胆汁淤积(?!型|模式)|肝细胞损伤(?!型|模式))|'
+    r'不(?:再)?属于[^，,。；;]{0,10}(?:极高危|超高危|高危|低中危|中低危|中危|低危)')
 _UNCERTAIN_EXCLUSION = re.compile(
     r'(?:尚不能|不能|不足以|无法|不能凭此|不能据此|不得|不应|不宜|尚未|未能|尚难|不能证明|不能据此认为|不能因此认为|'
     r'不代表|不等于|未|有待|需要|需先|应先|建议|为了|是否|帮助|用于|有助于|以便|以判断能否)[^，,。；;]{0,10}$')
 _PERSONAL_TARGET = re.compile(r'(?:您|你|该成员|个人|本次)的?(?:.{0,12}?)'
                               r'(?:治疗目标|降脂目标|目标值|应控制在|应降(?:到|至))')
 _UNCERTAIN_TARGET = re.compile(
-    r'(?:无法|不能|不足以|尚不能)(?:仅凭|单凭|仅据|根据|从|据|按)?[^，,。；;]{0,12}'
-    r'(?:判断|确定|设定|拟定|给出|制定|得出|回答)[^，,。；;]{0,10}$')
+    r'(?:无法|不能|不得|不应|不宜|不可|不足以|尚不能|切勿)(?:仅凭|单凭|仅据|根据|从|据|按|擅自|直接)?[^，,。；;]{0,14}'
+    r'(?:判断|确定|设定|拟定|给出|制定|得出|回答|指定|套用)[^，,。；;]{0,14}$')
 _TARGET_NAME = re.compile(r'治疗目标|降脂目标|目标值')
 _TARGET_ASSIGNMENT = re.compile(r'(?:为|是|定在|定为|改为|调整到|下调到|控制在|设为|设定为)\s*(?:[<>≤≥]|\d)')
 _RECORDED_CLAIM = re.compile(r'(?:档案|病历|既往|已登记|已有医嘱|医生(?:已|给你)?[设制记]|自述|记录的)')
@@ -647,6 +647,86 @@ def _matching_numbers(rows, numbers, field):
                 yield number.start(), row
 
 
+def _report_target_entries(evidence, report_ids=None):
+    reports = evidence.get('所选报告') or ([evidence['当前报告']] if evidence.get('当前报告') else [])
+    for report in reports:
+        if report_ids and report.get('报告编号') not in report_ids:
+            continue
+        for group in report.get('报告附带参考目标', ()):
+            code = group.get('code') or ''
+            for item in group.get('分级目标', ()):
+                yield {
+                    'code': code,
+                    'name': group.get('指标', ''),
+                    'tier': item.get('风险层级', ''),
+                    'operator': item.get('运算符', ''),
+                    'value': item.get('目标值'),
+                    'unit': item.get('单位', ''),
+                }
+
+
+def _target_matches_report_table(evidence, linked_ids, codes, value_str, unit_str):
+    reference = evidence.get('报告证据', {})
+    report_ids = {reference[identifier] for identifier in linked_ids if identifier in reference}
+    if not report_ids:
+        return False
+    val = float(value_str)
+    tol = rounding_tolerance(value_str)
+    unit = canonical_unit(unit_str or '')
+    for entry in _report_target_entries(evidence, report_ids):
+        if entry['value'] is None:
+            continue
+        if codes and entry['code'] and entry['code'] not in codes:
+            continue
+        entry_unit = canonical_unit(entry['unit'] or '')
+        if unit and entry_unit and unit != entry_unit:
+            continue
+        if abs(float(entry['value']) - val) <= max(tol, 1e-6):
+            return True
+    return False
+
+
+def _is_report_printed_target_claim(claim, evidence):
+    """True only when a claim faithfully restates printed report risk-tier target tables without assigning a personal tier."""
+    if not evidence:
+        return False
+    linked_ids = cited_ids(claim)
+    reference = evidence.get('报告证据', {})
+    report_ids = {reference[identifier] for identifier in linked_ids if identifier in reference}
+    if not report_ids:
+        return False
+    entries = list(_report_target_entries(evidence, report_ids))
+    if not entries:
+        return False
+    clinical_claim = re.sub(r'^[\s#*>\-•\d.、]+', '', claim)
+    if (asserts_personal_target(clinical_claim) or asserts_personal_exclusion(clinical_claim)
+            or _PERSONAL_RISK.search(clinical_claim) or _PERSONAL_DIAGNOSIS.search(clinical_claim)
+            or _NAMED_SOURCE.search(claim) or _BP_ACTION_LIMIT.search(claim)):
+        return False
+    codes = _indicator_codes(claim)
+    stripped = _DATE_IN_CLAIM.sub('', CITATION.sub('', FACT_CITATION.sub('', claim)))
+    amounts = list(_SOURCE_NUMBER.finditer(stripped))
+    if not amounts:
+        return False
+    rows = [row for row in _evidence_readings(evidence)
+            if row.get('report_id') in report_ids
+            and (not codes or row.get('code') in codes or codes.intersection(_indicator_codes(row.get('name', ''))))]
+    for item in amounts:
+        val_str, unit_str = item['value'], item['unit']
+        if _target_matches_report_table(evidence, linked_ids, codes, val_str, unit_str):
+            continue
+        tol = rounding_tolerance(val_str)
+        if any(
+            row.get(field) is not None and matches_value(
+                {**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                field, val_str, unit_str, tol)
+            for row in rows for field in ('value', 'reference_low', 'reference_high')
+        ):
+            continue
+        return False
+    return True
+
+
 def report_claim_issue(claim, evidence, linked_ids, codes, previous=''):
     reference = evidence.get('报告证据', {})
     report_ids = {reference[identifier] for identifier in linked_ids if identifier in reference}
@@ -662,8 +742,11 @@ def report_claim_issue(claim, evidence, linked_ids, codes, previous=''):
                  or effective_codes.intersection(_indicator_codes(row.get('name', ''))))]
     projected_dates = {f'{y}-{int(m):02d}-{int(d):02d}' for y, m, d in _DATE_IN_CLAIM.findall(claim)}
     measurement_numbers = list(_matching_numbers(rows, numbers, 'value'))
-    if (report_ids and effective_codes and numbers and re.search(r'实测|测得|检测(?:值|为|结果)|读数|报告.{0,13}(?:显示|为)|数值(?:为|是)|水平(?:为|是)|(?:为|是)\s*\d', claim)
-            and not _REFERENCE_WORDS.search(claim) and not _CLINICAL_LIMIT.search(claim)):
+    explicit_measurement = bool(re.search(r'实测(?:值|数值)?|测得|检测(?:值|结果)|读数', claim))
+    if (report_ids and effective_codes and numbers and not _CLINICAL_LIMIT.search(claim)
+            and (explicit_measurement
+                 or (re.search(r'检测为|报告.{0,13}(?:显示|为)|数值(?:为|是)|水平(?:为|是)|(?:为|是)\s*\d', claim)
+                     and not _REFERENCE_WORDS.search(claim)))):
         if not measurement_numbers or (len(report_ids) == 1 and projected_dates
                 and not any(row.get('date') in projected_dates for _, row in measurement_numbers)):
             return '该报告编号不能支持陈述的实测值、指标或检测日期'
@@ -683,11 +766,65 @@ def report_claim_issue(claim, evidence, linked_ids, codes, previous=''):
     matching = [row for _, row in measurement_numbers or prior_value] or rows
     applicable = clinical_applicability.publication_reviews(evidence, linked_ids, 'population_reference',
                                   measurements={row.get('id') for row in matching}) if matching else []
+    lab_ranges = list(LAB_RANGE.finditer(claim))
+    lab_bounds = list(LAB_BOUND.finditer(claim))
     if reference_claim and numbers and re.search(r'通常|常用|一般(?:来说)?|人群|健康成年', claim) and not applicable:
-        return '人群参考区间须有与指标及条件匹配的临床审核来源'
+        # Allow contrasting the report's own verified lab reference bound against individualized targets
+        # when every number in the sentence is a verified report reading or lab reference bound.
+        all_verified_report_bounds = bool(
+            (lab_ranges or lab_bounds) and matching and all(
+                any(
+                    matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                                  field, num['value'], num['unit'], rounding_tolerance(num['value']))
+                    for row in matching for field in ('value', 'reference_low', 'reference_high')
+                )
+                for num in numbers
+            )
+            and all(
+                any(
+                    matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                                  'reference_low', r['low'], canonical_unit(r['unit'] or ''), 1e-7)
+                    and matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                                      'reference_high', r['high'], canonical_unit(r['unit'] or ''), 1e-7)
+                    for row in matching
+                )
+                for r in lab_ranges
+            )
+            and all(
+                any(
+                    matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                                  'reference_high' if b['bound'] == '上限' else 'reference_low',
+                                  b['value'], canonical_unit(b['unit'] or ''), 1e-7)
+                    for row in matching
+                )
+                for b in lab_bounds
+            )
+        )
+        if not all_verified_report_bounds:
+            return '人群参考区间须有与指标及条件匹配的临床审核来源'
+    if not applicable and matching and (lab_ranges or lab_bounds):
+        for lab_range in lab_ranges:
+            r_unit = canonical_unit(lab_range['unit'] or '')
+            if not any(
+                matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                              'reference_low', lab_range['low'], r_unit, 1e-7)
+                and matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                                  'reference_high', lab_range['high'], r_unit, 1e-7)
+                for row in matching
+            ):
+                return '数值参考界限须来自对应检测报告或经审核的人群参考依据'
+        for bound in lab_bounds:
+            b_field = 'reference_high' if bound['bound'] == '上限' else 'reference_low'
+            b_unit = canonical_unit(bound['unit'] or '')
+            if not any(
+                matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                              b_field, bound['value'], b_unit, 1e-7)
+                for row in matching
+            ):
+                return '数值参考界限须来自对应检测报告或经审核的人群参考依据'
     if reference_claim and numbers and not applicable and not classes:
         limits = {offset for field in ('reference_low', 'reference_high') for offset, _ in _matching_numbers(matching, numbers, field)}
-        if not limits:
+        if not limits and not _is_report_printed_target_claim(claim, evidence):
             return '数值参考界限须来自对应检测报告或经审核的人群参考依据'
     if classes and not applicable:
         last = classes[-1][0]
@@ -822,6 +959,92 @@ def followup_scope_issue(claim, evidence, linked_ids, *, classified=False, quota
     return None
 
 
+_NON_REPORT_THRESHOLD_CUES = re.compile(
+    r'指南|专家共识|诊断(?:标准|界值|阈值|切点|依据)|筛查(?:标准|界值|阈值|切点)|'
+    r'(?:治疗|控制|降脂|降压|控糖)(?:的)?目标(?:值)?|目标值|应控制在|应降(?:到|至)|'
+    r'(?:启动|开始|起始)(?:药物)?治疗|风险(?:分层|等级|增强)|(?:极|超)?高危|中危|低危|'
+    r'人群参考|一般人群|正常人群界值|切点|阈值'
+)
+
+
+def _is_pure_report_reading_claim(claim, evidence):
+    """True only when a claim restates actual report values/lab reference bounds with zero guideline cutoffs."""
+    if not evidence or _NON_REPORT_THRESHOLD_CUES.search(claim):
+        return False
+    if (_CLINICAL_LIMIT.search(claim) or _CLINICAL_LIMIT_AFTER_NUMBER.search(claim)
+            or _DIAGNOSTIC_USE.search(claim) or _DIAGNOSTIC_NUMERIC_CLAIM.search(claim)
+            or _NAMED_SOURCE.search(claim) or _PERSONAL_TARGET.search(claim)
+            or _BP_ACTION_LIMIT.search(claim)):
+        return False
+    rows = list(_evidence_readings(evidence))
+    if not rows:
+        return False
+    claim_codes = _indicator_codes(claim)
+    if claim_codes:
+        scoped_rows = [
+            row for row in rows
+            if row.get('code') in claim_codes or claim_codes.intersection(_indicator_codes(row.get('name', '')))
+        ]
+        if scoped_rows:
+            rows = scoped_rows
+    # Collect numeric readings, lab reference bounds, and server-computed derived values from this report evidence.
+    report_numbers = []
+    for row in rows:
+        for field in ('value', 'reference_low', 'reference_high', 'original_value'):
+            val = row.get(field)
+            if isinstance(val, (int, float)):
+                report_numbers.append((row, field, float(val)))
+    if not claim_codes or re.search(r'非\s*(?:HDL|高密度)|non[\s-]*HDL', claim, re.I):
+        for rep in (evidence.get('所选报告') or ([evidence['当前报告']] if evidence.get('当前报告') else [])):
+            for calc in rep.get('计算指标', ()):
+                val = calc.get('计算值', calc.get('value'))
+                if isinstance(val, (int, float)):
+                    report_numbers.append((calc, 'value', float(val)))
+    for calc in evidence.get('历史变化计算', ()):
+        if claim_codes and calc.get('code') and calc.get('code') not in claim_codes:
+            continue
+        for field in ('delta', 'percent_change'):
+            val = calc.get(field)
+            if isinstance(val, (int, float)):
+                report_numbers.append((calc, field, abs(float(val))))
+    if not report_numbers:
+        return False
+    # Verify any explicit lab range bounds strictly against the matched analyte rows.
+    for lab_range in LAB_RANGE.finditer(claim):
+        r_unit = canonical_unit(lab_range['unit'] or '')
+        if not any(
+            matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                          'reference_low', lab_range['low'], r_unit, 1e-7)
+            and matches_value({**row, 'code': row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')},
+                              'reference_high', lab_range['high'], r_unit, 1e-7)
+            for row in rows
+        ):
+            return False
+    # Strip dates (YYYY-MM-DD) and citation IDs ([REPORT-001]) before checking numeric tokens in the claim.
+    stripped = _DATE_IN_CLAIM.sub('', CITATION.sub('', FACT_CITATION.sub('', claim)))
+    amounts = list(_SOURCE_NUMBER.finditer(stripped))
+    if not amounts:
+        # Pure qualitative lab range summary (e.g., "超出本次报告参考范围 [REPORT-002]") with report citation
+        return bool(set(cited_ids(claim)) & set(evidence.get('报告证据', {})))
+    for item in amounts:
+        val_str, unit_str = item['value'], item['unit']
+        val = float(val_str)
+        tol = rounding_tolerance(val_str)
+        matched = False
+        for row, field, ref_val in report_numbers:
+            if abs(val - ref_val) <= max(tol, 1e-6):
+                matched = True
+                break
+            if field in ('value', 'reference_low', 'reference_high') and row.get('unit'):
+                code = row.get('code') or next(iter(_indicator_codes(row.get('name', ''))), '')
+                if matches_value({**row, 'code': code}, field, val, unit_str, tol):
+                    matched = True
+                    break
+        if not matched:
+            return False
+    return True
+
+
 def classified_decision_issue(kind, claim, evidence, *, quotation=None):
     """Enforce the authority for a clinical use identified by the existing semantic review."""
     identifiers = cited_ids(claim)
@@ -831,6 +1054,9 @@ def classified_decision_issue(kind, claim, evidence, *, quotation=None):
         # A reviewed threshold records how to compare one value. It cannot prove a
         # patient diagnosis, complete a risk assessment, or establish a treatment plan.
         return '本轮证据不能支持新的确定诊断、排除、个人风险定级或治疗安排'
+    if kind in ('diagnostic_boundary', 'population_reference') and (
+            _is_pure_report_reading_claim(claim, evidence) or _is_report_printed_target_claim(claim, evidence)):
+        return None
     purpose = 'population_reference' if kind == 'population_reference' else 'clinical_threshold'
     codes = _indicator_codes(claim)
     reviews = clinical_applicability.publication_reviews(evidence, identifiers, purpose, indicators=codes)
@@ -893,6 +1119,9 @@ def citation_issue(text, evidence):
         for limit in limits:
             if re.search(r'(?:档案|记录)(?:中的?|已定的?)?$', claim[:limit.start()]):
                 continue  # A pre-existing personal goal is checked against the member ledger.
+            if (not asserts_personal_target(clinical_claim) and not _PERSONAL_RISK.search(clinical_claim)
+                    and _target_matches_report_table(evidence, identifiers, codes, limit['value'], limit['unit'])):
+                continue  # Faithfully restated printed risk-tier target from the report itself.
             label = limit['kind']
             kind = ('clinical_threshold' if label.startswith(('诊断', '高血压', '家庭血压', '诊室血压',
                                                                '空腹血糖受损', '糖尿病前期')) else
@@ -972,15 +1201,21 @@ _MD_HEADING_LINE = re.compile(r'^\s*(#{1,6})\s+\S')
 _BOLD_SUBHEADING_LINE = re.compile(
     r'^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?\*\*[^*\n]{1,48}\*\*\s*[:：]?\s*$'
 )
-_EMPTY_BULLET_LINE = re.compile(
-    r'^\s*(?:[-*•]|(?:\d+[.、)）]))\s*(?:\*\*[^*\n]{1,36}\*\*\s*[:：]?\s*)?$'
-)
+_BARE_EMPTY_BULLET_LINE = re.compile(r'^\s*(?:[-*•]|(?:\d+[.、)）]))\s*$')
+_TITLED_NUMBERED_ITEM_LINE = re.compile(r'^(?P<indent>\s*)\d+[.、)）]\s+\*\*[^*\n]{1,48}\*\*\s*[:：]?\s*$')
+_TITLED_BULLET_ITEM_LINE = re.compile(r'^(?P<indent>\s*)[-*•]\s+\*\*[^*\n]{1,48}\*\*\s*[:：]?\s*$')
+_UNORDERED_BULLET_LINE = re.compile(r'^(?P<indent>\s*)[-*•]\s+\S')
+_NUMBERED_ITEM_LINE = re.compile(r'^(?P<indent>\s*)\d+[.、)）]\s+\S')
 
 
 def _heading_level(line):
     m = _MD_HEADING_LINE.match(line)
     if m:
         return len(m.group(1))
+    if _TITLED_NUMBERED_ITEM_LINE.match(line):
+        return 8
+    if _TITLED_BULLET_ITEM_LINE.match(line):
+        return 9
     if _BOLD_SUBHEADING_LINE.match(line):
         return 7
     return 0
@@ -989,16 +1224,17 @@ def _heading_level(line):
 def prune_empty_markdown_structure(text):
     """Remove orphaned headings and empty list items left behind after review pruning.
 
-    Never fabricates or inserts unverified medical text; only removes structurally empty shells.
+    Preserves numbered/bold indicator headings (e.g. '1. **脂蛋白(a)**') when followed by
+    sub-bullets or body paragraphs, and never fabricates unverified medical text.
     """
     if not text:
         return text
     lines = text.splitlines()
-    # Pass 1: drop empty list items (e.g. "- ", "1. ", "- **血脂变化：**")
-    lines = [line for line in lines if not _EMPTY_BULLET_LINE.match(line)]
+    # Pass 1: drop truly bare empty list markers (e.g. "- ", "1. ")
+    lines = [line for line in lines if not _BARE_EMPTY_BULLET_LINE.match(line)]
 
-    # Pass 2: iteratively remove headings/subheadings with no substantive body before the next
-    # same-or-higher-level heading or end of text.
+    # Pass 2: iteratively remove headings/subheadings/empty titled items with no substantive body
+    # before the next same-or-higher-level heading, sibling item, or end of text.
     changed = True
     while changed:
         changed = False
@@ -1007,12 +1243,18 @@ def prune_empty_markdown_structure(text):
             level = _heading_level(line)
             if not level:
                 continue
+            indent = len(line) - len(line.lstrip(' \t'))
             has_body = False
             for j in range(i + 1, len(lines)):
                 nxt = lines[j].strip()
                 if not nxt:
                     continue
                 nxt_level = _heading_level(lines[j])
+                nxt_indent = len(lines[j]) - len(lines[j].lstrip(' \t'))
+                if level == 8 and _NUMBERED_ITEM_LINE.match(lines[j]) and nxt_indent <= indent:
+                    break  # Sibling numbered item
+                if level == 9 and _UNORDERED_BULLET_LINE.match(lines[j]) and nxt_indent <= indent:
+                    break  # Sibling unordered bullet at same/shallower indent
                 if nxt_level:
                     if nxt_level <= level:
                         break

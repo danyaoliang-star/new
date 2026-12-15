@@ -12,6 +12,8 @@ import './health-memories.css'
 import './health-hub.css'
 import './chat-layout.css'
 import './health-overview.css'
+import './stage4d-theme.css'
+import './metric-detail.css'
 // Android consumes system and IME insets outside the WebView; browsers use CSS insets.
 document.documentElement.dataset.native = /JiaheAndroid\//.test(navigator.userAgent) ? 'android' : ''
 function updateViewport() {

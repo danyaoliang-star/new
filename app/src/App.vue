@@ -12,6 +12,7 @@ import LoginPage from './components/LoginPage.vue'
 import RecordReports from './components/RecordReports.vue'
 import MedicalFolder, { type MedicalReport } from './components/MedicalFolder.vue'
 import MyAccount from './components/MyAccount.vue'
+import PrivacyConsent from './components/PrivacyConsent.vue'
 import MemberSwitcher from './components/MemberSwitcher.vue'
 import MemberAvatar from './components/MemberAvatar.vue'
 import FamilyComparison from './components/FamilyComparison.vue'
@@ -22,6 +23,7 @@ import HealthHub from './components/HealthHub.vue'
 import HealthOverview from './components/HealthOverview.vue'
 import HealthMetricCard from './components/HealthMetricCard.vue'
 import HealthTimeline from './components/HealthTimeline.vue'
+import MetricDetail from './components/MetricDetail.vue'
 import MarkdownMessage from './components/MarkdownMessage.vue'
 import { reportTitle } from './report-labels'
 import { clinicalDay, defaultMetrics, emptyTrends, metricName, observationTime, plannedOn, type Care, type Catalog, type MeasurementSnapshot, type Observation, type Plan, type SavedAnalysis } from './health-overview'
@@ -77,7 +79,7 @@ const parentPage = computed(() => parentPages.value.at(-1))
 const pageTab = computed<MainTab>(() => {
   if (page.value === '小康') return '小康'
   if (page.value === '生活计划') return '计划'
-  return ['我的', '家庭成员', '健康档案', '设置', '家庭对照', '健康记忆', 'RAG 检索调试'].includes(page.value) ? '我的' : '健康'
+  return ['我的', '家庭成员', '健康档案', '设置', '家庭对照', '健康记忆', '隐私与 AI 授权', 'RAG 检索调试'].includes(page.value) ? '我的' : '健康'
 })
 const bottomTab = computed(() => parentPage.value?.tab ?? pageTab.value)
 const backTarget = computed(() => {
@@ -85,11 +87,11 @@ const backTarget = computed(() => {
   if (page.value === '指标详情') return '全部指标'
   if (page.value === '健康记忆') return '健康档案'
   if (page.value === 'RAG 检索调试') return '设置'
-  if (['健康档案', '设置', '家庭成员', '家庭对照'].includes(page.value)) return '我的'
+  if (['健康档案', '设置', '家庭成员', '家庭对照', '隐私与 AI 授权'].includes(page.value)) return '我的'
   if (healthSecondary.value || ['病历夹', '健康记录', '慢病跟踪'].includes(page.value)) return '健康总览'
   return undefined
 })
-const showMemberSwitcher = computed(() => !['小康', '我的', '设置', '家庭成员', '家庭对照', '生活计划'].includes(page.value))
+const showMemberSwitcher = computed(() => !['小康', '我的', '设置', '家庭成员', '家庭对照', '生活计划', '指标详情'].includes(page.value))
 function addMember() {
   drawer.value = false
   memberPicker.value = false
@@ -187,6 +189,8 @@ function showPage(target: string, scrollTop = 0, reportId: number | null = null)
   nextTick(() => mainElement.value?.scrollTo({ top: scrollTop, behavior: 'instant' }))
 }
 function handleBack() {
+  const popoverEvent = new CustomEvent('jiahe-close-popovers', { cancelable: true })
+  if (!window.dispatchEvent(popoverEvent)) return true
   const dialog = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1)
   if (dialog) {
     if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close()
@@ -819,14 +823,21 @@ onUnmounted(() => {
     </aside>
     </div>
     <main ref="mainElement" :class="{ 'health-main': bottomTab === '健康' && pageTab === '健康' }">
-      <XiaokangChat v-if="page === '小康'" :key="scopeKey" :member-id="memberId" :member-name="member?.name || ''" :member-relation="member?.relation" :can-read="!!canRead" :can-write="!!canWrite" :can-supervise="canSupervise" :can-manage="!!canManage" :reports="reports" :requested-report="requestedReport" :loading="loading" :request="api" :request-response="apiResponse" @navigate="navigate" @members="memberPicker = true" @record="canWrite ? showRecord() : navigate('健康记录')" @uploaded="refreshReports" @analyzed="requestedReport = null" @open-report="openHealthReport" @open-followups="openSubpage('复查提醒')" @open-weekly-review="openWeeklyReview" @open-memory-extraction="openMemoryExtraction" :source-target="chatSource" @source-opened="chatSource = undefined" @open-fact="openFact" @start-plan="startChatPlan" @plan-created="refreshPlans" />
+      <XiaokangChat v-if="page === '小康'" :key="scopeKey" :member-id="memberId" :member-name="member?.name || ''" :member-relation="member?.relation" :can-read="!!canRead" :can-write="!!canWrite" :can-supervise="canSupervise" :can-manage="!!canManage" :reports="reports" :requested-report="requestedReport" :loading="loading" :request="api" :request-response="apiResponse" @navigate="navigate" @open-privacy="openSubpage('隐私与 AI 授权')" @members="memberPicker = true" @record="canWrite ? showRecord() : navigate('健康记录')" @uploaded="refreshReports" @analyzed="requestedReport = null" @open-report="openHealthReport" @open-followups="openSubpage('复查提醒')" @open-weekly-review="openWeeklyReview" @open-memory-extraction="openMemoryExtraction" :source-target="chatSource" @source-opened="chatSource = undefined" @open-fact="openFact" @start-plan="startChatPlan" @plan-created="refreshPlans" />
       <input ref="folderUploadInput" type="file" accept=".pdf,.png,.jpg,.jpeg" multiple hidden aria-label="病历夹文件上传" @change="upload">
       <header v-if="healthLanding" class="health-topbar">
         <h1><button :aria-current="page === '健康总览' ? 'page' : undefined" @click="navigate('健康总览')">健康</button></h1>
         <button class="health-device-tab" :aria-current="page === '健康设备' ? 'page' : undefined" @click="navigate('健康设备')">设备</button>
         <button class="health-settings" aria-label="设置" @click="openSubpage('设置')"><Settings :size="22" /></button>
       </header>
-      <header v-else-if="healthSecondary" class="health-topbar health-subpage"><button class="health-settings" :aria-label="'返回' + backTarget" @click="handleBack"><ArrowLeft :size="20" /></button><h1>{{ page === '指标详情' ? metricName(detailMetric, catalog) : page }}</h1></header>
+      <header v-else-if="healthSecondary" class="health-topbar health-subpage">
+        <button class="health-settings" :aria-label="'返回' + backTarget" @click="handleBack"><ArrowLeft :size="20" /></button>
+        <h1>{{ page === '指标详情' ? metricName(detailMetric, catalog) : page }}</h1>
+        <button v-if="page === '指标详情' && member" class="plan-member-button health-subpage-member" :disabled="busy || loading" aria-label="切换家庭成员"
+          aria-haspopup="dialog" :aria-expanded="memberPicker" @click="memberPicker = true">
+          <MemberAvatar :member-id="member.id" :relation="member.relation" /><span>{{ member.name }}</span><ChevronDown :size="15" />
+        </button>
+      </header>
       <header v-else-if="page === '生活计划'" class="topbar plan-page-header">
         <h1>生活计划</h1>
         <button v-if="member" class="plan-member-button" :disabled="busy || loading" aria-label="切换家庭成员"
@@ -845,7 +856,7 @@ onUnmounted(() => {
         <div v-if="error" class="message error" role="alert">{{ error }}<button class="icon-btn" @click="error = ''"><X :size="16" /></button></div>
         <p v-if="uploadProgress" class="message" role="status">{{ uploadProgress }}</p>
         <div v-if="notice" class="message success" role="status">{{ notice }}<button class="icon-btn" @click="notice = ''"><X :size="16" /></button></div>
-        <div v-if="!healthLanding && !healthSecondary && !['病历夹', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '生活计划', 'RAG 检索调试'].includes(page)" class="page-heading"><div><p class="eyebrow">{{ readableDate }}</p><h1>{{ page === '健康总览' ? '照顾好每一天。' : page }}</h1><p class="muted">{{ member?.name }}的健康档案 <span class="dot">·</span> {{ member?.note }}</p></div><div class="actions"><label v-if="canWrite" class="button secondary upload"><Upload :size="17" />上传报告<input type="file" accept=".pdf,.png,.jpg,.jpeg" :disabled="busy" aria-describedby="overview-upload-note" @change="upload"></label><small v-if="canWrite" id="overview-upload-note" class="muted">报告先归档，可在详情选择识别或人工核对。</small><button v-if="canWrite" class="primary" :disabled="busy || loading" @click="showRecord()"><Plus :size="18" />记录健康数据</button></div></div>
+        <div v-if="!healthLanding && !healthSecondary && !['病历夹', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '隐私与 AI 授权', '生活计划', 'RAG 检索调试'].includes(page)" class="page-heading"><div><p class="eyebrow">{{ readableDate }}</p><h1>{{ page === '健康总览' ? '照顾好每一天。' : page }}</h1><p class="muted">{{ member?.name }}的健康档案 <span class="dot">·</span> {{ member?.note }}</p></div><div class="actions"><label v-if="canWrite" class="button secondary upload"><Upload :size="17" />上传报告<input type="file" accept=".pdf,.png,.jpg,.jpeg" :disabled="busy" aria-describedby="overview-upload-note" @change="upload"></label><small v-if="canWrite" id="overview-upload-note" class="muted">报告先归档，可在详情选择识别或人工核对。</small><button v-if="canWrite" class="primary" :disabled="busy || loading" @click="showRecord()"><Plus :size="18" />记录健康数据</button></div></div>
         <p v-if="loading" class="empty" role="status">正在读取成员档案…</p>
         <p v-else-if="loadFailed" class="empty">成员档案加载失败。<button class="health-link" @click="loadMember">重新加载</button></p>
         <template v-else-if="member">
@@ -890,30 +901,29 @@ onUnmounted(() => {
             <div class="health-group-heading"><h2>全部指标</h2><button class="health-link" @click="filterCode = ''; openSubpage('健康记录')">健康记录 <ChevronRight :size="15" /></button></div>
             <div class="health-card-grid"><HealthMetricCard v-for="code in allMetricCodes" :key="code" :code="code" :catalog="catalog" :records="observations" :trends="trends" @open="openMetric" /></div>
           </section>
-          <div v-if="page === '指标详情' && canRead" class="health-detail">
-            <section class="health-panel">
-              <div class="health-card-heading"><div><h2>指标趋势</h2><p>按测量时间和条件查看</p></div><button v-if="canWrite" class="health-link" :disabled="busy" @click="showRecord(undefined, selectedCode)"><Plus :size="17" />新增记录</button></div>
-              <div class="health-detail-controls"><select v-if="metricCodes.length > 1" v-model="selectedCode" aria-label="选择血压指标"><option v-for="code in metricCodes" :key="code" :value="code">{{ metricName(code, catalog) }}</option></select><select v-if="conditions.length > 1" v-model="condition" aria-label="选择测量条件"><option v-for="choice in conditions" :key="choice">{{ choice }}</option></select><small>{{ trendUnit }}</small></div>
-              <div v-if="trend.length" ref="chartElement" class="chart" role="img" :aria-label="metricName(selectedCode, catalog) + '历史测量'" :data-series-with-change="visibleSeries.filter(group => group.change).length"></div>
-              <p class="health-state">{{ trend.length ? summary : '暂无可展示的测量记录。' }}</p>
-            </section>
-            <section v-if="detailGoals.length" class="health-panel"><h2>医生目标</h2><ul class="health-source-list"><li v-for="goal in detailGoals" :key="goal.id"><b>{{ range(goal.low, goal.high) }} {{ catalog[selectedCode]?.unit }}</b><small>{{ goal.condition }} · {{ goal.source }} · {{ goal.goal_date }}</small></li></ul></section>
-            <section class="health-panel">
-              <div class="health-card-heading"><div><h2>历史记录</h2><p>共 {{ detailRecords.length }} 条</p></div></div>
-              <ul v-if="detailRecords.length" class="health-source-list"><li v-for="row in detailRecords.slice(0, detailLimit)" :key="row.id">
-                <b>{{ row.value }} {{ catalog[row.code]?.unit }}</b><small>测量于 {{ row.measured_at.replace('T', ' ') }} · {{ row.condition }}</small>
-                <small v-if="range(row.ref_low, row.ref_high)">{{ row.report_id ? '报告参考范围' : '随记录填写的范围' }} {{ range(row.ref_low, row.ref_high) }}</small>
-                <small v-if="row.note">{{ row.note }}</small>
-                <button v-if="row.report_id && reports.some(report => report.id === row.report_id)" class="health-link" @click="openHealthReport(row.report_id)">报告 #{{ row.report_id }} <ChevronRight :size="15" /></button>
-                <a v-else-if="row.report_id" :href="'/api/v1/members/' + memberId + '/reports/' + row.report_id + '/file'" target="_blank" rel="noopener">来源报告 #{{ row.report_id }}</a>
-                <small v-else>手动记录 #{{ row.id }}</small>
-              </li></ul>
-              <p v-else class="health-state">还没有这个指标的记录。</p>
-              <button v-if="detailRecords.length > detailLimit" class="health-link" @click="detailLimit += 25">显示更多记录</button>
-            </section>
-          </div>
+          <MetricDetail
+            v-if="page === '指标详情' && canRead"
+            :key="memberId + ':' + detailMetric"
+            :detail-metric="detailMetric"
+            :selected-code="selectedCode"
+            :condition="condition"
+            :member-id="memberId"
+            :catalog="catalog"
+            :observations="observations"
+            :trends="trends"
+            :goals="care?.goals || []"
+            :reports="reports"
+            :can-write="!!canWrite"
+            :busy="busy"
+            :today="today"
+            @update:selected-code="selectedCode = $event"
+            @update:condition="condition = $event"
+            @add-record="showRecord(undefined, $event)"
+            @open-report="openHealthReport"
+          />
           <HealthMemories v-if="page === '健康记忆'" :key="scopeKey" :member-id="memberId" :member-name="member.name" :can-read="!!canRead" :reports="reports" :request="api" :initial-message-id="memoryMessageId" @open-fact="openFact" @open-chat="openChatSource" />
           <FamilyComparison v-if="page === '家庭对照'" :members="members" :member-id="memberId" :request="api" @records="openFamilyRecords" />
+          <PrivacyConsent v-if="page === '隐私与 AI 授权'" :key="'privacy:' + scopeKey" :member-id="memberId" :member-name="member.name" :member-relation="member.relation" :can-read="!!canRead" :can-write="!!canWrite" :request="api" />
           <MyAccount v-if="['我的', '健康档案', '设置'].includes(page)" :page="page" :user="user" :member="member" :members="members" :reports="reports" :busy="busy || loading" :request="api" @navigate="openLinkedPage" @report="openHealthReport" @edit="editMember" @upload="folderUploadInput?.click()" :initial-fact-id="openedFact" @open-chat="openChatSource" @logout="logout" />
           <RagDebug v-if="page === 'RAG 检索调试' && canManage" :key="memberId" :member-id="memberId" :reports="reports" :request="api" />
           <p v-if="page === 'RAG 检索调试' && !canManage" class="empty">请切换到你管理的成员档案。</p>
@@ -930,7 +940,7 @@ onUnmounted(() => {
             :can-supervise="canSupervise" :request="api" :refresh="refreshPlans"
             :refresh-key="planRefreshKey" :initial-week="agentWeek?.week" :review-card-id="agentWeek?.cardId" @reports="navigate('病历夹')" @report="openHealthReport" />
           <template v-if="page === '家庭成员'"><div class="section-heading"><h2>家庭档案</h2><button class="health-link" @click="openSubpage('家庭对照')">家庭健康对照 <ChevronRight :size="15" /></button><button class="secondary" @click="memberForm = { name: '', relation: '家人', birthday: '', note: '' }; modal = '添加家庭成员'"><Plus :size="18" />添加成员</button></div><div class="member-grid"><button v-for="m in members" :key="m.id" class="card member-card" :class="{ selected: m.id === memberId }" @click="selectMember(m.id)"><span class="avatar">{{ m.name[0] }}</span><h2>{{ m.name }}</h2><p>{{ m.relation }} · {{ m.birthday }}</p><small>{{ m.note }}</small></button></div><section v-if="canManage" class="card grants-card"><div class="section-heading"><div><h2>{{ member.name }}的访问授权</h2><p class="muted">授权给指定账号，各项权限独立生效。</p></div><ShieldCheck :size="23" /></div><form class="grant-form" @submit.prevent="saveGrant"><input v-model="grantForm.username" aria-label="授权账号" placeholder="账号" required><select v-model="grantForm.scope" aria-label="授权范围"><option value="supervise">查看计划监督</option><option value="read">查看健康资料</option><option value="write">维护健康记录</option><option value="export">导出复诊资料</option></select><button class="primary" :disabled="busy">添加授权</button></form><div v-for="grant in grants" :key="grant.id" class="grant-row"><span>{{ grant.username }} · {{ { supervise: '查看计划监督', read: '查看健康资料', write: '维护健康记录', export: '导出资料' }[grant.scope] || grant.scope }}</span><button class="text-link" :disabled="busy" @click="revoke(grant.id)">撤销授权</button></div><p v-if="!grants.length" class="muted">尚未授权给其他账号。</p></section></template>
-          <p v-if="!canRead && !['健康总览', '健康时间轴', '生活计划', '家庭成员', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '生活计划'].includes(page)" class="empty">此账号拥有计划监督权限，可前往生活计划查看执行情况。</p>
+          <p v-if="!canRead && !['健康总览', '健康时间轴', '生活计划', '家庭成员', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '隐私与 AI 授权'].includes(page)" class="empty">此账号拥有计划监督权限，可前往生活计划查看执行情况。</p>
         </template>
         <footer v-if="!healthLanding && !healthSecondary" class="workspace-footer">家庭健康档案 · 本地开发版</footer>
       </div>
@@ -941,7 +951,7 @@ onUnmounted(() => {
       <button :class="{ selected: bottomTab === '计划' }" :aria-current="bottomTab === '计划' ? 'page' : undefined" @click="navigate('生活计划')"><CalendarCheck :size="25" /><span>计划</span></button>
       <button :class="{ selected: bottomTab === '我的' }" :aria-current="bottomTab === '我的' ? 'page' : undefined" @click="navigate('我的')"><UserRound :size="25" /><span>我的</span></button>
     </nav>
-    <div v-if="memberPicker" class="member-picker-backdrop" @click.self="memberPicker = false" @keydown.esc="memberPicker = false"><section class="member-picker" :class="{ 'plan-member-picker': page === '生活计划' }" role="dialog" aria-modal="true" aria-label="选择家庭成员"><header><h2>切换家庭成员</h2><button class="icon-btn" aria-label="关闭成员选择" autofocus @click="memberPicker = false"><X :size="22" /></button></header><p>{{ page === '生活计划' ? '选择要查看计划的家庭成员' : '选择小康正在查看的家人档案' }}</p><MemberSwitcher :members="members" :selected-id="memberId" :disabled="busy || loading" @select="selectMember" @add="addMember" @edit="editMember" /></section></div>
+    <div v-if="memberPicker" class="member-picker-backdrop" @click.self="memberPicker = false" @keydown.esc="memberPicker = false"><section class="member-picker" :class="{ 'plan-member-picker': page === '生活计划' || page === '指标详情' }" role="dialog" aria-modal="true" aria-label="选择家庭成员"><header><h2>切换家庭成员</h2><button class="icon-btn" aria-label="关闭成员选择" autofocus @click="memberPicker = false"><X :size="22" /></button></header><p>{{ page === '生活计划' ? '选择要查看计划的家庭成员' : page === '指标详情' ? '选择要查看指标的家庭成员' : '选择小康正在查看的家人档案' }}</p><MemberSwitcher :members="members" :selected-id="memberId" :disabled="busy || loading" @select="selectMember" @add="addMember" @edit="editMember" /></section></div>
     <div v-if="modal" class="modal-backdrop" @click.self="!busy && (modal = '')"><section class="modal" :class="{ 'with-preview': previewReport }" role="dialog" aria-modal="true" :aria-label="modal"><div class="section-heading"><h2>{{ modal }}</h2><button class="icon-btn" :disabled="busy" aria-label="关闭" @click="modal = ''"><X :size="22" /></button></div><p class="muted">当前成员 · {{ member?.name }}</p><p v-if="error" class="error" role="alert">{{ error }}</p><div class="modal-content"><div v-if="previewReport" class="report-preview"><a :href="`/api/v1/members/${memberId}/reports/${previewReport.id}/file`" target="_blank" rel="noopener">新窗口查看原件 ↗</a><iframe v-if="!androidHost" :src="`/api/v1/members/${memberId}/reports/${previewReport.id}/file`" title="报告原件"></iframe><p class="muted">{{ canWrite ? '指标请对照原件录入并核对。' : '当前账号可查看报告原件。' }}</p></div>
       <form v-if="modal === '录入健康指标'" class="edit-form" @submit.prevent="saveRecord">
         <p v-if="!canWrite" class="error" role="alert">当前账号没有此成员的健康记录编辑权限。</p>

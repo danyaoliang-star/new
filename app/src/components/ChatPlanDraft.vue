@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Calendar, Check, RefreshCw, Sparkles, X } from 'lucide-vue-next'
+import { Calendar, Check, ChevronRight, Clock3, Pencil, RefreshCw, Sparkles, X } from 'lucide-vue-next'
 
 type GoalKind = '日常活动' | '饮食习惯' | '作息规律' | '健康记录'
 type AbilityKind = 'unsure' | 'comfortable' | 'limited'
@@ -138,6 +138,37 @@ const editableTasks = ref<DraftTask[]>(
 )
 const rejected = ref(false)
 const confirmedCount = ref(props.initialDraft?.plan_ids?.length || props.initialDraft?.tasks?.length || 0)
+const editingTaskIds = ref<Record<string, boolean>>({})
+
+function toggleTaskEdit(id: string) {
+  editingTaskIds.value[id] = !editingTaskIds.value[id]
+}
+
+function formatWeekdays(task: DraftTask) {
+  if (task.once) return '单次执行'
+  const mask = task.weekdays ?? 127
+  if (mask === 127) return '每天'
+  if (mask === 31) return '工作日（周一至周五）'
+  if (mask === 96) return '周末（周六、周日）'
+  const labels = WEEKDAYS.filter(day => (mask & day.bit) !== 0).map(day => '周' + day.label)
+  return labels.length ? `每${labels.join('、')}` : '灵活安排'
+}
+
+function formatDateSpan(task: DraftTask) {
+  if (!task.start || !task.end) return ''
+  const s = new Date(task.start + 'T12:00:00Z')
+  const e = new Date(task.end + 'T12:00:00Z')
+  const days = Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000) + 1)
+  const shortStart = task.start.slice(5)
+  const shortEnd = task.end.slice(5)
+  return task.start === task.end ? `${shortStart}（单日）` : `共 ${days} 天（${shortStart} 至 ${shortEnd}）`
+}
+
+function formatTarget(task: DraftTask) {
+  if (task.target_amount != null && task.target_unit) return `每次 ≥ ${task.target_amount} ${task.target_unit}`
+  if (task.allocated_minutes) return `每次约 ${task.allocated_minutes} 分钟`
+  return ''
+}
 
 const canUseAI = computed(() => !props.localOnly && props.replyMode === 'ai' && !!props.modelDestination)
 const selectedTasks = computed(() => editableTasks.value.filter(t => t.selected))
@@ -264,13 +295,17 @@ function rejectDraft() {
 </script>
 
 <template>
-  <section class="chat-plan-draft" aria-label="对话内健康计划草稿">
+  <section class="chat-plan-draft" :class="{ 'is-confirmed': draft?.state === 'confirmed' }" aria-label="对话内健康计划草稿">
     <header class="chat-plan-draft-head">
       <div class="chat-plan-draft-title">
-        <Calendar :size="16" />
-        <strong>个体化健康计划草稿 · {{ memberName }}</strong>
+        <span class="chat-plan-head-icon" :class="{ done: draft?.state === 'confirmed' }">
+          <Check v-if="draft?.state === 'confirmed'" :size="14" />
+          <Calendar v-else :size="14" />
+        </span>
+        <strong>{{ draft?.state === 'confirmed' ? `健康计划已生效 · ${memberName}` : `个体化健康计划草稿 · ${memberName}` }}</strong>
       </div>
-      <button type="button" class="text-link" @click="emit('openWizard')">打开完整计划向导</button>
+      <span v-if="draft?.state === 'confirmed'" class="chat-plan-status-pill">已生效</span>
+      <button v-else type="button" class="text-link" @click="emit('openWizard')">完整向导</button>
     </header>
 
     <div v-if="superseded && draft?.state !== 'confirmed'" class="chat-plan-rejected">
@@ -278,9 +313,15 @@ function rejectDraft() {
     </div>
 
     <div v-else-if="draft?.state === 'confirmed'" class="chat-plan-confirmed" role="status">
-      <p><Check :size="15" /> 已确认并创建 <strong>{{ confirmedCount }}</strong> 项健康计划，已接入每日打卡、日历与周复盘。</p>
+      <div class="chat-plan-confirmed-row">
+        <span class="plan-confirmed-badge" aria-hidden="true"><Check :size="15" :stroke-width="2.6" /></span>
+        <div class="chat-plan-confirmed-copy">
+          <b>已确认并创建 {{ confirmedCount }} 项健康计划</b>
+          <p>已接入每日打卡、日历与周复盘，可在「计划」页随时查看或调整。</p>
+        </div>
+      </div>
       <div class="chat-plan-actions">
-        <button type="button" class="primary" @click="emit('openPlans')">前往「计划」打卡</button>
+        <button type="button" class="primary wide" @click="emit('openPlans')">前往「计划」打卡<ChevronRight :size="16" /></button>
       </div>
     </div>
 
@@ -358,28 +399,46 @@ function rejectDraft() {
 
       <div class="chat-plan-task-list">
         <article v-for="task in editableTasks" :key="task.id" class="chat-plan-task" :class="{ unchecked: !task.selected }">
-          <div class="chat-plan-task-top">
-            <label class="chat-plan-task-check">
-              <input v-model="task.selected" type="checkbox" :disabled="confirming">
-              <span class="chat-plan-kind">{{ task.kind }}</span>
+          <div class="chat-plan-task-summary">
+            <div class="chat-plan-task-header">
+              <label class="chat-plan-task-check">
+                <input v-model="task.selected" type="checkbox" :disabled="confirming">
+                <span class="chat-plan-kind">{{ task.kind }}</span>
+                <span class="chat-plan-task-title-row"><strong>{{ task.title }}</strong></span>
+              </label>
+              <button type="button" class="text-link" :disabled="!task.selected || confirming" :aria-expanded="!!editingTaskIds[task.id]" @click="toggleTaskEdit(task.id)">
+                <Pencil :size="13" />{{ editingTaskIds[task.id] ? '收起编辑' : '编辑详情' }}
+              </button>
+            </div>
+            <div class="chat-plan-meta-chips">
+              <span class="chat-plan-chip">{{ formatWeekdays(task) }}</span>
+              <span v-if="formatTarget(task)" class="chat-plan-chip">{{ formatTarget(task) }}</span>
+              <span v-if="formatDateSpan(task)" class="chat-plan-chip">{{ formatDateSpan(task) }}</span>
+              <span v-if="!task.once && task.reminder_time" class="chat-plan-chip"><Clock3 :size="12" />提醒 {{ task.reminder_time }}</span>
+            </div>
+            <p v-if="task.note" class="chat-plan-note-preview">{{ task.note }}</p>
+            <p v-if="task.limits" class="chat-plan-caution">注意事项：{{ task.limits }}</p>
+            <p v-if="task.basis" class="chat-plan-basis">依据：{{ task.basis }}</p>
+          </div>
+          <div v-if="editingTaskIds[task.id]" class="chat-plan-edit-panel">
+            <label class="chat-plan-note-label">计划名称
+              <input v-model="task.title" class="chat-plan-title-input" maxlength="100" :disabled="!task.selected || confirming" aria-label="计划名称">
             </label>
-            <input v-model="task.title" class="chat-plan-title-input" maxlength="100" :disabled="!task.selected || confirming" aria-label="计划名称">
+            <div class="chat-plan-dates">
+              <label>开始 <input v-model="task.start" type="date" :disabled="!task.selected || confirming"></label>
+              <label>结束 <input v-model="task.end" type="date" :disabled="!task.selected || confirming"></label>
+              <label v-if="!task.once">提醒 <input v-model="task.reminder_time" type="time" :disabled="!task.selected || confirming"></label>
+            </div>
+            <div v-if="!task.once" class="chat-plan-weekdays" role="group" aria-label="每周执行日">
+              <span>执行日：</span>
+              <button v-for="day in WEEKDAYS" :key="day.bit" type="button" class="weekday-pill"
+                :class="{ active: hasWeekday(task, day.bit) }" :disabled="!task.selected || confirming"
+                @click="toggleWeekday(task, day.bit)">周{{ day.label }}</button>
+            </div>
+            <label class="chat-plan-note-label">执行说明
+              <textarea v-model="task.note" rows="2" maxlength="500" :disabled="!task.selected || confirming"></textarea>
+            </label>
           </div>
-          <div class="chat-plan-dates">
-            <label>开始 <input v-model="task.start" type="date" :disabled="!task.selected || confirming"></label>
-            <label>结束 <input v-model="task.end" type="date" :disabled="!task.selected || confirming"></label>
-            <label v-if="!task.once">提醒 <input v-model="task.reminder_time" type="time" :disabled="!task.selected || confirming"></label>
-          </div>
-          <div v-if="!task.once" class="chat-plan-weekdays" role="group" aria-label="每周执行日">
-            <span>执行日：</span>
-            <button v-for="day in WEEKDAYS" :key="day.bit" type="button" class="weekday-pill"
-              :class="{ active: hasWeekday(task, day.bit) }" :disabled="!task.selected || confirming"
-              @click="toggleWeekday(task, day.bit)">周{{ day.label }}</button>
-          </div>
-          <label class="chat-plan-note-label">执行说明
-            <textarea v-model="task.note" rows="2" maxlength="500" :disabled="!task.selected || confirming"></textarea>
-          </label>
-          <p class="chat-plan-basis">{{ task.basis }} {{ task.limits || '' }}</p>
         </article>
       </div>
 

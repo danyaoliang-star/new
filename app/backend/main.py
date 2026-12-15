@@ -30,7 +30,7 @@ from sqlalchemy import Boolean, Column, Integer, String, Float, ForeignKey, Uniq
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.mysql import DOUBLE, MEDIUMTEXT
-from backend import care_loop, clinical_applicability, clinical_evidence, health_facts, health_trends, knowledge, knowledge_debug, knowledge_relevance, report_judgment
+from backend import ai_privacy_consent, care_loop, clinical_applicability, clinical_evidence, health_facts, health_trends, knowledge, knowledge_debug, knowledge_relevance, report_judgment
 from backend import health_memory_foundation as memory_foundation
 from backend.database_config import DatabaseConfigurationError, LIVE_FILES, configured_engine, database_settings
 from backend.assistant_stream import ChatStreamResponse, MEDIA_TYPE as CHAT_STREAM_TYPE, MAX_REPLY_CHARS, model_response
@@ -46,7 +46,7 @@ from backend.report_ocr import extract_dates
 from backend.report_chat import explicit_report_analysis_intent, report_followup_intent, report_upload_help_intent
 from backend.chat_intent import (classify_chat_task, conversation_action, is_comprehensive_synthesis_intent,
                                 is_full_report_interpretation, lifestyle_topics)
-from backend.report_analysis import extract_indicators, extract_pasted_indicators, report_summary
+from backend.report_analysis import extract_indicators, extract_pasted_indicators, extract_report_target_notes, report_summary
 from backend import report_pipeline as pipeline
 from backend.indicator_catalog import CATALOG, UNIT_FACTORS, candidate_fields, canonical_unit, normalize_measurement
 import re
@@ -471,7 +471,7 @@ def sync_report_indicators(db, report, archive, *, reconcile_parser=False):
             db.delete(stale)
 
 
-SUBJECT_NOTICE = '请先在病历夹对照原件核对受检者。核对后可关联健康档案和其他报告。'
+SUBJECT_NOTICE = '请先点击下方「核对指标并入档」（或在病历夹中）对照原件核对受检者，核对后即可关联健康档案、历史报告和长期健康记忆。'
 
 
 def subject_profile_digest(member):
@@ -1074,6 +1074,8 @@ def message_json(db, message):
                 # Saved citations are historical snapshots; toggling a source affects new answers only.
                 if saved.get('analysis_kind'):
                     result['analysis_kind'] = saved['analysis_kind']
+                if saved.get('outbound_manifest'):
+                    result['outbound_manifest'] = saved['outbound_manifest']
                 if saved.get('plan_draft_id'):
                     draft_row = db.get(PlanWizardDraft, saved['plan_draft_id'])
                     if draft_row and draft_row.member_id == message.member_id and draft_row.created_by == message.account_id:
@@ -1402,6 +1404,8 @@ def automatic_task_access(db, job, message, *, writing=False):
             access(db, account, message.member_id, permission)
         if grant_changed_after(db, message.member_id, account.id, since, permission):
             raise HTTPException(403, '该任务的资料授权已撤回，请重新发起解读。')
+    if ai_privacy_consent.standing_revoked_after(db, LifestyleDraft, message.member_id, account.id, since):
+        raise HTTPException(409, {'code': 'ai_consent_changed', 'message': 'AI 资料授权已撤回，请重新核对授权后再发起解读。'})
     return member
 
 
@@ -1729,10 +1733,22 @@ async def upload(member_id: int, file: list[UploadFile] = File(...), source: Lit
                  upload_token: str | None = Form(None, pattern=r'^[a-f0-9-]{36}$'),
                  include_report_history: bool = Form(False),
                  include_health_context: bool = Form(False),
+                 standing_consent_revision: int | None = Form(None),
                  db=Depends(database), account=Depends(current_account)):
     access(db, account, member_id, 'write')
-    if source == 'chat' or ocr_destination:
-        access(db, account, member_id)
+    member = access(db, account, member_id) if (source == 'chat' or ocr_destination or standing_consent_revision is not None) else db.get(Member, member_id)
+    if standing_consent_revision is not None and (ocr_destination or analysis == 'auto') and not requests_local_only(content):
+        evaluated = current_ai_privacy_policy(db, account, member)
+        _, _, live_model_dest = model_configuration()
+        ai_privacy_consent.verify_standing_ocr_request(
+            evaluated,
+            standing_revision=standing_consent_revision,
+            ocr_destination=ocr_destination or '',
+            require_analysis=(analysis == 'auto'),
+            include_history=bool(include_report_history),
+            include_health_context=bool(include_health_context),
+            live_model_destination=live_model_dest if model_configuration()[0] and model_configuration()[1] else '',
+        )
     if not 1 <= len(file) <= (6 if batch else 1):
         raise HTTPException(422, '一次最多上传 6 份报告。')
     if upload_token and (source != 'chat' or not conversation_id or not batch):
@@ -2224,18 +2240,25 @@ def correct_report_date(member_id: int, report_id: int, body: ReportDateInput, d
 
 
 class VisionOcrInput(BaseModel):
-    confirmed: Literal[True]
+    confirmed: bool = True
     destination: Literal[VISION_DESTINATION, GEMINI_VISION_DESTINATION]
     revision: int = Field(ge=1)
+    standing_consent_revision: int | None = Field(default=None, ge=1)
 
 
 @app.post('/api/v1/members/{member_id}/reports/{report_id}/vision-ocr')
 @app.post('/api/v1/members/{member_id}/reports/{report_id}/retry')
 def request_vision_ocr(member_id: int, report_id: int, body: VisionOcrInput | None = None, db=Depends(database), account=Depends(current_account)):
     report = member_report(db, account, member_id, report_id, 'write', lock=True)
-    access(db, account, member_id)
-    if not body:
+    member = access(db, account, member_id)
+    if not body or (not body.confirmed and body.standing_consent_revision is None):
         raise HTTPException(409, REPORT_OCR_CONSENT_REQUIRED)
+    if body.standing_consent_revision is not None:
+        ai_privacy_consent.verify_standing_ocr_request(
+            current_ai_privacy_policy(db, account, member),
+            standing_revision=body.standing_consent_revision,
+            ocr_destination=body.destination,
+        )
     if not any(option['destination'] == body.destination for option in vision_ocr_options()):
         raise HTTPException(409, '所选图像识别服务当前不可用。原件已保留，可人工核对。')
     archive = db.scalar(select(ReportArchive).where(ReportArchive.report_id == report_id).with_for_update())
@@ -3517,7 +3540,9 @@ class AssistantInput(BaseModel):
     model_destination: str | None = Field(default=None, max_length=500)
     include_report_history: bool = False
     include_health_context: bool = False
+    include_long_term_memory: bool | None = None
     confirmed_scope_digest: str | None = Field(default=None, max_length=128)
+    standing_consent_revision: int | None = Field(default=None, ge=1)
 
 
 def message_report_ids(db, message_id):
@@ -3677,6 +3702,8 @@ def build_findings_context(current, all_records, *, include_history, archive=Non
         context["当前报告"]["日期疑点"] = report_date_issues(archive)
         if note_match := re.search(r'^临床诊断/备注：(.+)$', archive.ocr_text or '', re.M):
             context["当前报告"]["原件临床备注"] = note_match[1].strip()[:120]
+        if target_notes := extract_report_target_notes(archive.ocr_text or '', extract_indicators(archive.ocr_text or '')):
+            context["当前报告"]["报告附带参考目标"] = target_notes
     context['历史数据疑点'] = [row for row in all_records if row['code'] in codes and row['data_state'] == 'suspicious'] if include_history else []
     if not include_history:
         selected_ids = {row['id'] for row in current['confirmed']}
@@ -3767,17 +3794,26 @@ def model_reply(system, history, question, *, report_analysis=False, evidence=No
                 answer, finish, status = anyio.from_thread.run(model_response, base, key, payload, use_stream, delta, limit)
         else:
             with httpx.Client(timeout=httpx.Timeout(90, connect=15)) as client:
-                # Retry pre-connection failures only. The provider has not accepted the request.
-                try:
-                    check_model_send()
-                    response = client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=payload)
-                except (httpx.ConnectError, httpx.ConnectTimeout):
-                    if not report_analysis:
-                        raise
-                    pipeline.event('connect_retry', operation=operation)
-                    check_model_send()
-                    require_report_model_destination(base, model_configuration()[2])
-                    response = client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=payload)
+                # Retry pre-connection failures or transient cloud capacity 503 spikes.
+                for attempt in range(3):
+                    if attempt > 0:
+                        time.sleep(attempt * 1.5)
+                        require_report_model_destination(base, model_configuration()[2])
+                    try:
+                        check_model_send()
+                        response = client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=payload)
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        if not report_analysis or attempt > 0:
+                            raise
+                        pipeline.event('connect_retry', operation=operation)
+                        check_model_send()
+                        require_report_model_destination(base, model_configuration()[2])
+                        response = client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=payload)
+                    if (response.status_code == 503 and attempt < 2
+                            and any(cue in (response.text or '').lower() for cue in ('high demand', 'overloaded', 'try again later'))):
+                        pipeline.event('capacity_503_retry', operation=operation, attempt=attempt + 1)
+                        continue
+                    break
                 response.raise_for_status()
                 choice = response.json()["choices"][0]
                 finish = choice.get("finish_reason")
@@ -3882,18 +3918,22 @@ def report_age_on_recorded_date(birthday, date_of_report):
 
 
 def prepare_report_analysis(db, account, member, reports, question, *, include_history=False,
-                            include_health_context=False, destination=None, confirmed_only=(),
+                            include_health_context=False, include_memories=None, destination=None, confirmed_only=(),
                             pasted=None, pasted_text='', background_sections=None, knowledge_query=None, knowledge_seed=None,
                             lookup_diagnostics=None, followup_mode=False):
     identities = (member.name, member.birthday, account.name, account.username)
     question = redact_text((pasted_report_request(pasted_text) if pasted else question).strip(), identities)
-    if (not question or re.fullmatch(r'(?:请|帮我)?(?:分析|解读|看)(?:一下|下)?(?:这份|这个|这次)?(?:体检)?(?:报告)?[。！!]?', question)):
+    if (not question
+            or re.fullmatch(r'(?:请|帮我)?(?:分析|解读|看)(?:一下|下)?(?:这份|这个|这次)?(?:体检)?(?:报告)?[。！!]?', question)
+            or question in ('请解读这份报告的主要发现。', '请解读这份报告的主要发现，并结合异常指标给出后续建议。')):
         question = DEFAULT_REPORT_QUESTION
     profile = report_patient_profile(member, reports, question, pasted=pasted, pasted_text=pasted_text)
     subject_verified = reports_have_confirmed_subject(db, member, reports)
     requested_history, requested_health_context = include_history, include_health_context
+    requested_memories = include_health_context if include_memories is None else bool(include_memories)
     include_history = include_history and subject_verified
     include_health_context = include_health_context and subject_verified
+    effective_memories = requested_memories and subject_verified
     records = member_analysis_records(db, member.id) if subject_verified else []
     records = [row for row in records if row.get('report_id') not in confirmed_only
                or row['data_state'] in ('confirmed', 'corrected')]
@@ -3914,7 +3954,7 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
             contexts[0]['当前报告']['报告时年龄性别'] = profile
     context = combine_report_contexts(contexts)
     if not subject_verified:
-        context['受检者范围'] = '仅解读本次报告所载资料。受检者与健康档案的关联未通过核对。'
+        context['受检者范围'] = '当前报告尚未完成受检者身份核对，因此暂未关联已有健康档案、历史报告及长期健康记忆（并非用户未提供资料）。'
     structured = (not followup_mode) and report_judgment.available(findings) and (len(reports) < 2 or subject_verified)
     if followup_mode:
         context['交互模式'] = 'report_followup'
@@ -3972,15 +4012,16 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
     context['临床审核与对照'] = comparisons
     if review_ids:
         dependencies['clinical_reviews'] = review_ids
+    unverified_scope = '待核对受检者（当前报告尚未完成受检者身份核对，暂未关联已有健康档案、历史报告及长期健康记忆）'
     context['本次查询范围'] = {
         '相关历史报告与测量': ('已查询' if include_history else
-                               '待核对受检者' if requested_history else '本轮未授权查询'),
+                               unverified_scope if not subject_verified else '本轮未授权查询'),
         '病史、用药与健康记忆': ('已查询授权可用记录' if include_health_context and destination else
-                                '待核对受检者' if requested_health_context else '本轮未授权查询')}
-    if include_health_context and destination:
+                                unverified_scope if not subject_verified else '本轮未授权查询')}
+    if (include_health_context or effective_memories) and destination:
         all_codes = set().union(*(related_codes(current) for current in findings))
         member_plans = []
-        if background_sections is None or 'medication' in background_sections:
+        if include_health_context and (background_sections is None or 'medication' in background_sections):
             try:
                 member_plans = plans(member.id, db, account)
             except HTTPException as exc:
@@ -3988,12 +4029,19 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
                     raise
         background = assistant_background(db, member, question, all_codes, destination, member_plans, identities,
                                           clinical=bool(findings), dependencies=dependencies, structured_facts=structured,
-                                          sections=background_sections)
-        if background_sections is None:
+                                          sections=background_sections, include_memories=effective_memories,
+                                          only_memories=(not include_health_context))
+        if include_health_context and background_sections is None:
             topics = '、'.join(CATALOG[code]['name'] for code in sorted(all_codes) if code in CATALOG)
             focus = f'{question}（报告相关指标：{topics}）' if topics else question
-            facts = structured_health_context(db, member, focus, identity_values=identities,
-                                              dependencies=dependencies, personal_scope=True)
+            facts = structured_health_context(
+                db, member, focus, identity_values=identities,
+                dependencies=dependencies, personal_scope=True,
+                self_profile=is_verified_self_member(db, member, account),
+                owner_session=(member.owner_id == account.id),
+                allow_implicit_family_risk=True,
+                report_clinical_scope=bool(all_codes or findings),
+            )
             if facts:
                 background['结构化健康事实'] = facts
         context['同一成员的个体化背景'].update(background)
@@ -4021,10 +4069,9 @@ def run_report_analysis(db, account, member, reports, prepared, *, destination, 
     with pipeline.trace_request() as trace:
         published = False
         safety_note = ''
-        if prepared.context.get('解读契约') == report_judgment.VERSION:
-            clarification = prepared.context.get('任务补充陈述', {}).get('本次补充自述', '')
-            safety_note = (pipeline.current_report_safety_note(clarification) or
-                           pipeline.current_report_safety_note(prepared.question))
+        clarification = prepared.context.get('任务补充陈述', {}).get('本次补充自述', '')
+        safety_note = (pipeline.current_report_safety_note(clarification) or
+                       pipeline.current_report_safety_note(prepared.question))
         token = report_model_destination.set(destination)
         guard_token = None
         try:
@@ -4204,9 +4251,23 @@ def process_next_automatic_analysis():
             reports = [(db.get(Report, identifier), db.get(ReportArchive, identifier)) for identifier in ids]
             upload_message = db.get(AssistantMessage, job.upload_message_id)
             confirmed_only = questioned_report_times(db, account.id, member.id, ids)
+            policy = current_ai_privacy_policy(db, account, member)
+            allow_auto_mem = (policy['categories']['long_term_memory']['active']
+                              if policy['has_configured'] else job.include_health_context)
             prepared = prepare_report_analysis(db, account, member, reports, upload_message.content,
                 include_history=job.include_history, include_health_context=job.include_health_context,
+                include_memories=allow_auto_mem,
                 destination=job.destination, confirmed_only=confirmed_only)
+            if policy['has_configured'] and policy['mode'] == 'standing':
+                ai_privacy_consent.verify_standing_outbound_payload(
+                    policy,
+                    member_id=member.id,
+                    live_destination=job.destination,
+                    report_context=reports,
+                    pasted_report=None,
+                    history_rows=prepared.context.get('同一成员的相关历史指标', ()),
+                    background=prepared.context.get('同一成员的个体化背景', {}),
+                )
             if prepared.require_supervise:
                 current_job = lock_automatic_analysis(db, message_id)
                 if current_job.state != 'processing' or current_job.run_id != run_id:
@@ -4243,8 +4304,21 @@ def process_next_automatic_analysis():
                     raise HTTPException(409, '参考资料已更新，请重新发起解读。')
                 message.mode = outcome.mode
                 message.required_scope = 'supervise' if prepared.require_supervise else 'read'
+                auto_bg = prepared.context.get('同一成员的个体化背景', {}) or {}
+                auto_manifest = ai_privacy_consent.build_outbound_manifest(
+                    destination=job.destination,
+                    scope_digest=None,
+                    authorization_mode='standing',
+                    reports=[{'id': rep.id, 'name': rep.name, 'report_date': arch.report_date} for rep, arch in reports],
+                    structured_facts=auto_bg.get('结构化健康事实', []),
+                    memories=auto_bg.get('用户自述健康记忆', []),
+                    measurements=list(prepared.context.get('同一成员的相关历史指标', ()) or ()),
+                    background=auto_bg,
+                    followup_count=0,
+                )
                 current.merge(MessageKnowledge(message_id=message_id, sources=json.dumps(
                     {'knowledge': evidence, 'reports': outcome.report_sources, 'knowledge_queried': True,
+                     'outbound_manifest': auto_manifest,
                      'report_versions': outcome.report_versions or {}, 'dependencies': prepared.dependencies,
                      'analysis_kind': prepared.kind if outcome.mode == 'model' else 'report_local_summary',
                      **({'report_details': outcome.report_details, 'analysis_partial': outcome.partial}
@@ -4734,14 +4808,14 @@ def pasted_report_summary(current):
 
 def assistant_background(db, member, question, codes, destination, member_plans, identity_values, *,
                          clinical=False, dependencies=None, structured_facts=False, sections=None,
-                         priority_facts=None):
+                         priority_facts=None, include_memories=True, only_memories=False):
     allowed = {'history', 'medication', 'followup', 'goals', 'preference'} if sections is None else set(sections)
     risk = bool(re.search(r'分析|解读|偏高|偏低|异常|风险|为什么|原因|建议|怎么办|改善', question))
-    needs_followup = 'followup' in allowed and (clinical or bool(re.search(r'复查|就医|随访|检查方向', question)))
-    needs_goals = 'goals' in allowed and (clinical or risk or bool(re.search(r'目标|达标|控制', question)))
+    needs_followup = (not only_memories) and 'followup' in allowed and (clinical or bool(re.search(r'复查|就医|随访|检查方向', question)))
+    needs_goals = (not only_memories) and 'goals' in allowed and (clinical or risk or bool(re.search(r'目标|达标|控制', question)))
     needs_medication = 'medication' in allowed and (clinical or risk or bool(re.search(r'药|处方', question)))
     data = {}
-    if ((risk and 'history' in allowed) or needs_goals) and (band := age_band(member)):
+    if not only_memories and ((risk and 'history' in allowed) or needs_goals) and (band := age_band(member)):
         data['健康档案'] = {'年龄段': band}
     if codes and needs_goals:
         goals = db.scalars(select(CareGoal).where(CareGoal.member_id == member.id,
@@ -4773,7 +4847,7 @@ def assistant_background(db, member, question, codes, destination, member_plans,
         categories.update(('medication', 'allergy'))
     if 'preference' in allowed and re.search(r'饮食|运动|生活方式|健康管理', question):
         categories.add('preference')
-    if categories:
+    if categories and include_memories:
         memories = [row for row in active_memories(db, member.id) if row.model_base == destination
                     and row.category in categories and (priority_facts is None
                         or memory_foundation.legacy_topic_matches(question, row, priority_facts))][:8]
@@ -4782,6 +4856,8 @@ def assistant_background(db, member, question, codes, destination, member_plans,
         data['用户自述健康记忆'] = [{'分类': MEMORY_CATEGORIES[row.category], '内容': redact_text(row.content, identity_values),
                             '有效至': row.valid_until,
                              **({'id': f'memory:{row.id}'} if structured_facts else {})} for row in memories]
+    if only_memories:
+        return data
     plans_for_model = []
     selected_plan_ids = []
     today = weekly_today().isoformat()
@@ -4900,6 +4976,8 @@ def scoped_model_guard(bind, account_id, member_id, destination, versions, sourc
                     raise HTTPException(409, '报告解读已停止。')
             if grant_changed_after(current, member_id, account_id, started_at, 'supervise' if supervise else 'read'):
                 raise HTTPException(403, '资料访问权限已撤回，请重新发起。')
+            if ai_privacy_consent.standing_revoked_after(current, LifestyleDraft, member_id, account_id, started_at):
+                raise HTTPException(409, {'code': 'ai_consent_changed', 'message': 'AI 资料授权已撤回，本次生成已中止。'})
             if versions != report_stream_snapshot(current, member_id, versions):
                 raise HTTPException(409, '报告已更新，请重新发起解读。')
             if not analysis_dependencies_current(current, member, dependencies, destination):
@@ -5057,23 +5135,37 @@ def grounded_chat_reply(question, history, evidence, *, stream_sender=None):
 def ask_assistant(member_id: int, body: AssistantInput, request: Request, db=Depends(database), account=Depends(current_account)):
     if CHAT_STREAM_TYPE in request.headers.get('accept', '').lower():
         member = access(db, account, member_id)
-        if body.model_destination and body.confirmed_scope_digest and not requests_local_only(body.content):
-            explicit_ids = list(dict.fromkeys(([body.report_id] if body.report_id is not None else []) + body.report_ids))
-            preview = build_outbound_chat_preview(db, account, member, memory_foundation.ContextInput(
-                query=body.content,
-                conversation_id=body.conversation_id,
-                report_ids=explicit_ids,
-                include_report_history=bool(body.include_report_history),
-                include_health_context=bool(body.include_health_context),
-                model_destination=body.model_destination,
-                outbound_preview=True,
-            ))
-            if preview.get('destination_mismatch') or not preview.get('configured'):
-                raise HTTPException(409, {'code': 'model_destination_changed',
-                                          'message': '模型服务配置已变化，请重新核对发送对象'})
-            if preview.get('scope_digest') != body.confirmed_scope_digest:
-                raise HTTPException(409, {'code': 'outbound_scope_changed',
-                                          'message': '待发送的健康资料范围、版本或接收服务已变化，请重新核对授权预览后再发送。'})
+        if body.model_destination and not requests_local_only(body.content):
+            if body.standing_consent_revision is not None:
+                evaluated = current_ai_privacy_policy(db, account, member)
+                k, m, live_dest = model_configuration()
+                ai_privacy_consent.verify_standing_chat_request(
+                    evaluated,
+                    standing_revision=body.standing_consent_revision,
+                    requested_destination=body.model_destination,
+                    live_destination=live_dest if (k and m) else '',
+                    include_history=bool(body.include_report_history),
+                    include_health_context=bool(body.include_health_context),
+                    include_long_term_memory=bool(body.include_health_context if body.include_long_term_memory is None else body.include_long_term_memory),
+                )
+            if body.confirmed_scope_digest:
+                explicit_ids = list(dict.fromkeys(([body.report_id] if body.report_id is not None else []) + body.report_ids))
+                preview = build_outbound_chat_preview(db, account, member, memory_foundation.ContextInput(
+                    query=body.content,
+                    conversation_id=body.conversation_id,
+                    report_ids=explicit_ids,
+                    include_report_history=bool(body.include_report_history),
+                    include_health_context=bool(body.include_health_context),
+                    include_long_term_memory=body.include_long_term_memory,
+                    model_destination=body.model_destination,
+                    outbound_preview=True,
+                ))
+                if preview.get('destination_mismatch') or not preview.get('configured'):
+                    raise HTTPException(409, {'code': 'model_destination_changed',
+                                              'message': '模型服务配置已变化，请重新核对发送对象'})
+                if preview.get('scope_digest') != body.confirmed_scope_digest:
+                    raise HTTPException(409, {'code': 'outbound_scope_changed',
+                                              'message': '待发送的健康资料范围、版本或接收服务已变化，请重新核对授权预览后再发送。'})
         account_id = account.id
 
         def work(stream_sender):
@@ -5148,6 +5240,25 @@ def save_conversation_action(db, account, member, conversation, question, mode, 
     db.add_all([MessageMetadata(message_id=row.id, created_at=sent_at) for row in pair])
     db.commit()
     return {'messages': [message_json(db, row) for row in pair]}
+
+
+def conversation_has_interpreted_reports(db, account_id, member_id, conversation, report_ids):
+    if not conversation or not report_ids:
+        return False
+    return bool(db.scalar(
+        select(AssistantMessage.id)
+        .join(ConversationMessage, ConversationMessage.message_id == AssistantMessage.id)
+        .join(MessageReport, MessageReport.message_id == AssistantMessage.id)
+        .where(
+            ConversationMessage.conversation_id == conversation.id,
+            AssistantMessage.account_id == account_id,
+            AssistantMessage.member_id == member_id,
+            AssistantMessage.role == 'assistant',
+            AssistantMessage.mode == 'model',
+            MessageReport.report_id.in_(report_ids),
+        )
+        .limit(1)
+    ))
 
 
 def resolve_conversation_report_context(db, account, member_id, conversation, question, *, explicit_ids,
@@ -5403,6 +5514,17 @@ def handle_chat_plan_turn(db, account, member, conversation, question, routing_q
                                         sent_at=sent_at, stream_sender=stream_sender)
     merged_question = f'{clarify_origin}；{routing_question}' if clarify_origin else routing_question
     use_model = bool(body.model_destination and not requests_local_only(question))
+    if use_model and body.standing_consent_revision is not None:
+        k, m, live_dest = model_configuration()
+        ai_privacy_consent.verify_standing_chat_request(
+            current_ai_privacy_policy(db, account, member),
+            standing_revision=body.standing_consent_revision,
+            requested_destination=body.model_destination,
+            live_destination=live_dest if (k and m) else '',
+            include_history=bool(body.include_report_history),
+            include_health_context=bool(body.include_health_context),
+            include_long_term_memory=bool(body.include_health_context if body.include_long_term_memory is None else body.include_long_term_memory),
+        )
     destination = body.model_destination or '' if use_model else ''
     use_context = bool(body.include_health_context) if use_model else True
     use_archive = bool(body.include_report_history) if use_model else False
@@ -5831,6 +5953,7 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     if missing_linked:
         report_requested = True
     report_ids = [report.id for report, _ in report_context]
+    report_already_interpreted = conversation_has_interpreted_reports(db, account.id, member_id, conversation, report_ids)
     task_kind = classify_chat_task(
         question,
         has_explicit_reports=bool(explicit_ids),
@@ -5842,6 +5965,7 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
         followup_intent=followup_intent,
         knowledge_only=knowledge_only,
         default_question=DEFAULT_REPORT_QUESTION,
+        report_already_interpreted=report_already_interpreted,
     )
     questioned_at = questioned_report_times(db, account.id, member_id, report_ids)
     known_flags = set(questioned_at)
@@ -5869,13 +5993,16 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
             and report_investigation.eligible(db, member, report_context, question)):
         return report_investigation.start(db, account, member, conversation, body, report_context, question,
                                           stream_sender=stream_sender)
+    effective_memories_flag = bool(body.include_health_context if body.include_long_term_memory is None else body.include_long_term_memory)
     if pasted_report or (report_context and not upload_help and not memory_request and not needs_review and not waiting_for_ocr):
         authorized = bool(body.model_destination and (pasted_report or explicit_ids or conversation_bound_report))
         if authorized and report_ids:
             selected_versions = report_stream_snapshot(db, member_id, report_ids)
         prepared = prepare_report_analysis(db, account, member, report_context, question,
             include_history=authorized and body.include_report_history,
-            include_health_context=authorized and body.include_health_context, destination=body.model_destination,
+            include_health_context=authorized and body.include_health_context,
+            include_memories=authorized and effective_memories_flag,
+            destination=body.model_destination,
             confirmed_only=questioned_at, pasted=pasted_report, pasted_text=question if pasted_report else '',
             followup_mode=(task_kind == 'report_followup'))
         kb_items, rag_audit, rag_trace = prepared.sources, prepared.audit, prepared.trace
@@ -5983,6 +6110,13 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     background = {}
     verified_self = is_verified_self_member(db, member, account)
     owner_session = member.owner_id == account.id
+    use_memories_only = bool(
+        body.model_destination and (not body.include_health_context) and effective_memories_flag
+        and not upload_help and not pasted_report and not knowledge_only
+        and not memory_request and not needs_review and not waiting_for_ocr
+        and not report_context and not report_requested
+        and (codes or memory_foundation.requests_personal_context(question, prior_questions=previous_questions))
+    )
     if use_background:
         structured_background = structured_health_context(
             db, member, question, identity_values=identity_values, dependencies=background_dependencies,
@@ -5991,24 +6125,54 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
         effective_q = memory_foundation._effective_topic_text(question, previous_questions)
         background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, member_plans,
                                           identity_values, dependencies=background_dependencies,
-                                          priority_facts=structured_background)
+                                          priority_facts=structured_background,
+                                          include_memories=effective_memories_flag)
         if structured_background:
             background['结构化健康事实'] = structured_background
-    if (body.model_destination and body.confirmed_scope_digest and not memory_request and not upload_help
+    elif use_memories_only:
+        effective_q = memory_foundation._effective_topic_text(question, previous_questions)
+        background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, (),
+                                          identity_values, dependencies=background_dependencies,
+                                          include_memories=True, only_memories=True)
+    live_digest = None
+    if (body.model_destination and not memory_request and not upload_help
             and not needs_review and not waiting_for_ocr and (not report_requested or report_context or pasted_report)):
         live_digest = compute_outbound_scope_digest(
             destination=base_url, member_id=member_id,
             include_report_history=bool(body.include_report_history),
             include_health_context=bool(body.include_health_context),
+            include_long_term_memory=body.include_long_term_memory,
             explicit_ids=report_ids if (explicit_ids or conversation_bound_report) else explicit_ids,
             selected_versions=selected_versions,
             pasted=bool(pasted_report),
             dependencies=prepared.dependencies if prepared else background_dependencies,
             background=(prepared.context.get('同一成员的个体化背景', {}) if prepared else background),
         )
-        if live_digest != body.confirmed_scope_digest:
+        if body.confirmed_scope_digest and live_digest != body.confirmed_scope_digest:
             raise HTTPException(409, {'code': 'outbound_scope_changed',
                                       'message': '待发送的健康资料范围、版本或接收服务已变化，请重新核对授权预览后再发送。'})
+        if body.standing_consent_revision is not None:
+            evaluated_policy = current_ai_privacy_policy(db, account, member)
+            ai_privacy_consent.verify_standing_chat_request(
+                evaluated_policy,
+                standing_revision=body.standing_consent_revision,
+                requested_destination=body.model_destination,
+                live_destination=base_url,
+                include_history=bool(body.include_report_history),
+                include_health_context=bool(body.include_health_context),
+                include_long_term_memory=effective_memories_flag,
+            )
+            actual_history = (prepared.context.get('同一成员的相关历史指标', ()) if prepared else rows)
+            actual_bg = (prepared.context.get('同一成员的个体化背景', {}) if prepared else background)
+            ai_privacy_consent.verify_standing_outbound_payload(
+                evaluated_policy,
+                member_id=member_id,
+                live_destination=base_url,
+                report_context=report_context if (explicit_ids or conversation_bound_report) else (),
+                pasted_report=pasted_report,
+                history_rows=actual_history,
+                background=actual_bg,
+            )
     plan_used = (not report_context and plan_question and bool(member_plans)
                  or bool(background.get('用药计划') or background.get('健康计划及执行'))
                  or bool(prepared and prepared.require_supervise))
@@ -6210,10 +6374,31 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
                     ('record_id', 'report_id', 'name', 'value', 'unit', 'date', 'condition', 'evidence_type')})
             if len(measurement_sources) == 8:
                 break
-    if kb_items or evidence_reports or knowledge_queried or memory_dependencies or background_dependencies or fact_sources:
+    outbound_manifest = None
+    if mode == 'model' and body.model_destination:
+        actual_bg = (prepared.context.get('同一成员的个体化背景', {}) if prepared else background) or {}
+        actual_hist = (prepared.context.get('同一成员的相关历史指标', ()) if prepared else indicators) or ()
+        actual_reports = (
+            [{'id': rep.id, 'name': rep.name, 'report_date': arch.report_date} for rep, arch in report_context]
+            if (report_context and (explicit_ids or conversation_bound_report)) else
+            ([{'id': 0, 'name': '粘贴的报告文本', 'report_date': None}] if pasted_report else [])
+        )
+        outbound_manifest = ai_privacy_consent.build_outbound_manifest(
+            destination=base_url,
+            scope_digest=live_digest,
+            authorization_mode='standing' if body.standing_consent_revision is not None else 'confirmed_once',
+            reports=actual_reports,
+            structured_facts=actual_bg.get('结构化健康事实', []),
+            memories=actual_bg.get('用户自述健康记忆', []),
+            measurements=list(actual_hist),
+            background=actual_bg,
+            followup_count=len(history),
+        )
+    if kb_items or evidence_reports or knowledge_queried or memory_dependencies or background_dependencies or fact_sources or outbound_manifest:
         db.add(MessageKnowledge(message_id=pair[1].id, sources=json.dumps(
             {'knowledge': kb_items, 'reports': evidence_reports, 'knowledge_queried': knowledge_queried,
              'retrieval_mode': knowledge.retrieval_mode(), 'knowledge_notice': knowledge_notice,
+             **({'outbound_manifest': outbound_manifest} if outbound_manifest else {}),
              **({'report_versions': report_versions} if report_versions else {}),
              **({'fact_sources': fact_sources} if fact_sources else {}),
              **({'measurement_sources': measurement_sources} if measurement_sources else {}),
@@ -6658,7 +6843,8 @@ def attach_fact_conversations(db, member_id, account_id, rows):
 
 def structured_health_context(db, member, question, *, identity_values=(), dependencies=None, sections=None,
                               personal_scope=False, self_profile: bool | None = None, owner_session: bool = True,
-                              prior_questions=(), allow_implicit_family_risk: bool = False):
+                              prior_questions=(), allow_implicit_family_risk: bool = False,
+                              report_clinical_scope: bool = False):
     if not personal_scope and not memory_foundation.requests_personal_context(question, prior_questions=prior_questions):
         return []
     if sections == set():
@@ -6666,7 +6852,8 @@ def structured_health_context(db, member, question, *, identity_values=(), depen
     selected = memory_foundation.model_context_rows(
         health_fact_payload(db, member), question, sections=sections, member_relation=member.relation,
         self_profile=self_profile, owner_session=owner_session, prior_questions=prior_questions,
-        allow_implicit_family_risk=allow_implicit_family_risk, explicit_member_bound=personal_scope)
+        allow_implicit_family_risk=allow_implicit_family_risk, explicit_member_bound=personal_scope,
+        report_clinical_scope=report_clinical_scope)
     result, revisions = [], {}
     allowed_fields = {'dose', 'unit', 'frequency', 'route', 'status', 'start_date', 'end_date', 'reaction', 'severity'}
     for row in selected:
@@ -7066,7 +7253,8 @@ def _canonical_scope_dependencies(dependencies):
 
 
 def compute_outbound_scope_digest(*, destination, member_id, include_report_history, include_health_context,
-                                  explicit_ids, selected_versions, pasted, dependencies, background):
+                                  explicit_ids, selected_versions, pasted, dependencies, background,
+                                  include_long_term_memory=None):
     payload = {
         'destination': destination or '',
         'member_id': member_id,
@@ -7078,6 +7266,8 @@ def compute_outbound_scope_digest(*, destination, member_id, include_report_hist
         'dependencies': _canonical_scope_dependencies(dependencies or {}),
         'age_band': (background or {}).get('健康档案', {}).get('年龄段'),
     }
+    if include_long_term_memory is not None and bool(include_long_term_memory) != bool(include_health_context):
+        payload['include_long_term_memory'] = bool(include_long_term_memory)
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -7151,6 +7341,7 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
         report_requested = True
     effective_report_ids = [rep.id for rep, _ in report_context] if (explicit_ids or conversation_bound_report) else explicit_ids
     selected_versions = report_stream_snapshot(db, member.id, effective_report_ids) if effective_report_ids else {}
+    report_already_interpreted = conversation_has_interpreted_reports(db, account.id, member.id, conversation, effective_report_ids)
     task_kind = classify_chat_task(
         question,
         has_explicit_reports=bool(explicit_ids),
@@ -7162,6 +7353,7 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
         followup_intent=followup_intent,
         knowledge_only=knowledge_only,
         default_question=DEFAULT_REPORT_QUESTION,
+        report_already_interpreted=report_already_interpreted,
     )
     dependencies = {}
     if previous_user_messages:
@@ -7173,12 +7365,14 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
     other_background = {}
     background = {}
     needs_review = False
+    preview_memories_flag = bool(body.include_health_context if body.include_long_term_memory is None else body.include_long_term_memory)
     if pasted_report or (report_context and (explicit_ids or conversation_bound_report) and not upload_help and not memory_request):
         questioned_at = questioned_report_times(db, account.id, member.id, effective_report_ids)
         prepared = prepare_report_analysis(
             db, account, member, report_context, question,
             include_history=bool(body.include_report_history),
             include_health_context=bool(body.include_health_context),
+            include_memories=preview_memories_flag,
             destination=base_url, confirmed_only=questioned_at,
             pasted=pasted_report, pasted_text=question if pasted_report else '',
             knowledge_seed=([], {'preview_skip': True}),
@@ -7253,6 +7447,12 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
                 })
         verified_self = is_verified_self_member(db, member, account)
         owner_session = member.owner_id == account.id
+        preview_memories_only = bool(
+            (not body.include_health_context) and preview_memories_flag
+            and not upload_help and not pasted_report and not knowledge_only
+            and not memory_request and not report_requested
+            and (codes or memory_foundation.requests_personal_context(question, prior_questions=previous_questions))
+        )
         if use_background:
             structured_facts = structured_health_context(
                 db, member, question, identity_values=identity_values, dependencies=dependencies,
@@ -7261,13 +7461,20 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
             effective_q = memory_foundation._effective_topic_text(question, previous_questions)
             background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, member_plans,
                                               identity_values, dependencies=dependencies,
-                                              priority_facts=structured_facts)
+                                              priority_facts=structured_facts,
+                                              include_memories=preview_memories_flag)
             if structured_facts:
                 background['结构化健康事实'] = structured_facts
             memories_out = background.get('用户自述健康记忆', [])
             all_facts = health_fact_payload(db, member)
             if any(row['conflicting_ids'] or not row['source_available'] for row in all_facts if row['confirmation'] == 'confirmed'):
                 needs_review = True
+        elif preview_memories_only:
+            effective_q = memory_foundation._effective_topic_text(question, previous_questions)
+            background = assistant_background(db, member, effective_q, codes or previous_codes, base_url, (),
+                                              identity_values, dependencies=dependencies,
+                                              include_memories=True, only_memories=True)
+            memories_out = background.get('用户自述健康记忆', [])
     background_labels = (
         ('健康档案', 'profile', '基础档案'),
         ('护理目标', 'goals', '医生目标'),
@@ -7306,6 +7513,7 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
         destination=base_url, member_id=member.id,
         include_report_history=bool(body.include_report_history),
         include_health_context=bool(body.include_health_context),
+        include_long_term_memory=body.include_long_term_memory,
         explicit_ids=effective_report_ids, selected_versions=selected_versions,
         pasted=bool(pasted_report), dependencies=dependencies, background=background,
     ) if configured and not destination_mismatch else None
@@ -7631,12 +7839,139 @@ class LifestyleConfirm(BaseModel):
     start: date
 
 
+def current_ai_privacy_policy(db, account, member, *, stored_override=None):
+    can_write_flag = can_write_memory(db, account, member.id)
+    key, model_name, base = model_configuration()
+    model_configured = bool(key and model_name)
+    ocr_opts = vision_ocr_options()
+    stored = stored_override
+    if stored is None:
+        _, stored = ai_privacy_consent.load_stored_policy(db, LifestyleDraft, member.id, account.id)
+    ext_key, ext_model = memory_foundation.configuration()
+    ext_row = db.get(memory_foundation.MemoryExtractionConsent, member.id) if member.owner_id == account.id else None
+    ext_status = (
+        {'owner': True, 'self_profile': is_own_family_profile(member, family_link_roster(db, member)),
+         **extraction_settings(ext_row, ext_key, ext_model)}
+        if member.owner_id == account.id else {'owner': False}
+    )
+    mem_rows = active_memories(db, member.id)
+    consented_mem = sum(1 for row in mem_rows if model_configured and row.model_base == base)
+    return ai_privacy_consent.evaluate_policy(
+        stored,
+        can_read=True,
+        can_write=can_write_flag,
+        model_configured=model_configured,
+        model_name=model_name if model_configured else '',
+        model_destination=base if model_configured else '',
+        ocr_options=ocr_opts,
+        extra_info={
+            'member_id': member.id,
+            'member_name': member.name,
+            'member_relation': member.relation,
+            'can_write': can_write_flag,
+            'memory_extraction': ext_status,
+            'memory_stats': {'active_total': len(mem_rows), 'model_consented': consented_mem},
+        },
+    )
+
+
+@app.get('/api/v1/members/{member_id}/ai-privacy')
+def get_member_ai_privacy(member_id: int, response: Response, db=Depends(database), account=Depends(current_account)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    member = access(db, account, member_id)
+    return current_ai_privacy_policy(db, account, member)
+
+
+@app.put('/api/v1/members/{member_id}/ai-privacy')
+def update_member_ai_privacy(member_id: int, body: ai_privacy_consent.AIPrivacyUpdateInput,
+                             response: Response, db=Depends(database), account=Depends(current_account)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    member = access(db, account, member_id)
+    can_write_flag = can_write_memory(db, account, member_id)
+    key, model_name, base = model_configuration()
+    model_configured = bool(key and model_name)
+    ocr_opts = vision_ocr_options()
+    now_str = message_time()
+    next_stored = ai_privacy_consent.save_policy_update(
+        db, LifestyleDraft,
+        member_id=member_id, account_id=account.id, now_str=now_str,
+        body=body, can_read=True, can_write=can_write_flag,
+        model_configured=model_configured,
+        model_destination=base if model_configured else '',
+        ocr_options=ocr_opts,
+    )
+    # Optionally batch-authorize existing active text memories when user explicitly opts in
+    if body.mode == 'standing' and body.categories.long_term_memory and body.authorize_existing_memories and can_write_flag and model_configured:
+        eligible = active_memories(db, member_id)
+        for mem in eligible:
+            if mem.model_base != base:
+                mem.model_base = base
+                mem.revision += 1
+                mem.updated_at = now_str
+                mem.updated_by = account.id
+    # Sync Gemini memory extraction consent for owner self-profile when configured
+    ext_key, ext_model = memory_foundation.configuration()
+    if member.owner_id == account.id and ext_key and ext_model.startswith('gemini-'):
+        self_prof = is_own_family_profile(member, family_link_roster(db, member))
+        ext_row = db.get(memory_foundation.MemoryExtractionConsent, member_id, with_for_update=True)
+        want_ext = bool(body.mode == 'standing' and body.categories.long_term_memory and self_prof)
+        if want_ext:
+            if ext_row is None:
+                ext_row = memory_foundation.MemoryExtractionConsent(
+                    member_id=member_id, actor_id=account.id, enabled=True,
+                    model=ext_model, destination=memory_foundation.GEMINI_DESTINATION,
+                    revision=1, updated_at=now_str,
+                )
+                db.add(ext_row)
+            elif not ext_row.enabled or (ext_row.model, ext_row.destination) != (ext_model, memory_foundation.GEMINI_DESTINATION):
+                ext_row.enabled = True
+                ext_row.actor_id = account.id
+                ext_row.model = ext_model
+                ext_row.destination = memory_foundation.GEMINI_DESTINATION
+                ext_row.revision += 1
+                ext_row.updated_at = now_str
+        elif ext_row and ext_row.enabled and not body.categories.long_term_memory:
+            ext_row.enabled = False
+            ext_row.actor_id = account.id
+            ext_row.revision += 1
+            ext_row.updated_at = now_str
+    db.commit()
+    return current_ai_privacy_policy(db, account, member, stored_override=next_stored)
+
+
+@app.post('/api/v1/members/{member_id}/ai-privacy/revoke')
+def revoke_member_ai_privacy(member_id: int, body: ai_privacy_consent.AIPrivacyRevokeInput | None = None,
+                             response: Response = None, db=Depends(database), account=Depends(current_account)):
+    if response is not None:
+        response.headers['Cache-Control'] = 'private, no-store'
+    member = access(db, account, member_id)
+    now_str = message_time()
+    next_stored = ai_privacy_consent.revoke_all_policy(
+        db, LifestyleDraft, member_id=member_id, account_id=account.id, now_str=now_str,
+    )
+    if member.owner_id == account.id:
+        ext_row = db.get(memory_foundation.MemoryExtractionConsent, member_id, with_for_update=True)
+        if ext_row and ext_row.enabled:
+            ext_row.enabled = False
+            ext_row.actor_id = account.id
+            ext_row.revision += 1
+            ext_row.updated_at = now_str
+    if body and body.clear_memory_destinations and can_write_memory(db, account, member_id):
+        for mem in db.scalars(select(HealthMemory).where(HealthMemory.member_id == member_id, HealthMemory.model_base != '')):
+            mem.model_base = ''
+            mem.revision += 1
+            mem.updated_at = now_str
+            mem.updated_by = account.id
+    db.commit()
+    return current_ai_privacy_policy(db, account, member, stored_override=next_stored)
+
+
 @app.post('/api/v1/members/{member_id}/lifestyle/{draft_id}/confirm')
 def confirm_lifestyle(member_id: int, draft_id: int, body: LifestyleConfirm, db=Depends(database), account=Depends(current_account)):
     access(db, account, member_id, 'write')
     access(db, account, member_id, 'supervise')
     row = db.get(LifestyleDraft, draft_id)
-    if not row or row.member_id != member_id:
+    if not row or row.member_id != member_id or row.state == 'ai_privacy':
         raise HTTPException(404, '建议草稿不存在')
     if row.state == 'confirmed':
         access(db, account, member_id)

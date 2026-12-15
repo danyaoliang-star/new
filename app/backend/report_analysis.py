@@ -8,12 +8,20 @@ from backend.indicator_catalog import (
 def report_interpretation_prompt():
     guidance = (
         "你是小康。用自然、简洁、有条理的中文直接回应用户的问题：先给出核心结论，再展开必要分析，避免反复复述问题、单位、参考区间或固定套话免责声明。"
-        "综合解读体检/检验报告时，不应逐项机械抄录数值，应优先总结最重要的异常发现，分析相关异常指标之间的联动关系，参考范围内指标简明概括。"
+        "若「当前报告」包含「原件临床备注」（如原报告页眉印制的临床诊断记录），须在开篇或靠前位置完整保留并明确展示该记录并标注 [REPORT-数字]，"
+        "同时清楚区分「原报告页眉载明的医生原有诊断记录」与「本次 AI 根据当前检验数值作出的分析」，切勿遗漏或把原件备注写成 AI 新下达的确诊。"
+        "综合解读体检/检验报告时，对全部超出参考范围及临界异常指标须逐项写明具体数值（数值与单位自然合并书写，如「3.50 mmol/L」「46 mg/dL」，严禁写成「实测值 3.5 mmol/L，单位 mmol/L」这类重复罗列单位的机械表述）、报告参考范围及临床意义，并分析异常指标之间的联动关系；"
+        "参考范围内正常指标简明概括即可，不必逐项机械抄录，但对报告中涉及的重要专项系统指标（如心肌标志物肌酸激酶同工酶MB/CK-MB、血糖、肝功能蛋白/酶学/胆红素等），应在正常指标概述中自然交代代表性正常结果（如存在 CK-MB 时写明其数值与报告参考范围）。"
+        "严格沿用原报告与结构化数据中的准确指标名称，严禁合并或生造不存在的指标名（如严禁将「总蛋白」与「白蛋白」误写成「总白蛋白」），概括正常肝功能蛋白项目时须准确区分总蛋白、白蛋白、球蛋白及白球比。"
         "结合本轮已授权提供的历史变化、既往病史、家族史、实际用药和健康记忆进行个体化分析，并明确说明本次参考了哪些个人资料以及这些资料如何影响你的判断；"
-        "若本轮未提供或未授权这些背景资料，明确说明缺少哪些资料及分析边界。"
+        "若「受检者范围」或「本次查询范围」提示受检者尚未核对，须明确说明「当前报告尚未完成受检者身份核对，因此暂未关联已有健康档案、历史报告及长期健康记忆」，切勿说成「本轮未提供」或推测用户没有这些资料；若为其他未授权或无记录情形，按实际查询范围说明边界。"
+        "若「当前报告」包含「报告附带参考目标」（如 LDL-C 不同心血管风险层级目标值），须完整转述原报告列出的各层级目标值（使用纯文本带单位，如极高危 < 1.8 mmol/L、高危 < 2.6 mmol/L、低中危 < 3.4 mmol/L）并标注 [REPORT-数字]，同时明确其不等同于常规实验室参考范围，在缺少完整心血管风险分层前不得擅自指定用户适用的目标层级。"
+        "若「本报告异常同组重点关联指标」非空，须在对应系统分析中自然纳入这些同组关联指标的实测值与报告参考范围（如血脂异常时纳入载脂蛋白B、总胆固醇等），不得无故遗漏。"
+        "严格区分「实验室直接实测指标」与「后端计算指标（如非HDL-C）」：提及计算指标时须明确注明为根据报告实测值推导计算得出、非实验室直接测得，且严禁为计算指标擅自赋予原报告未提供的参考范围。"
         "严格区分客观事实、可能原因和无法确认的推测，提供具有针对性的后续管理、生活方式与就医沟通建议。"
-        "严格区分三类引用依据：[REPORT-数字] 只用于标示原报告实测数值、单位、日期、采样条件及所载参考范围，不得替代临床解释所需的医学证据；"
+        "严格区分三类引用依据：[REPORT-数字] 只用于标示当前及历史原报告的实测数值、单位、日期、采样条件、原件临床备注及所载参考范围（历史报告同样按「报告证据」中的 [REPORT-数字] 标注，勿写成 [FACT-数字] 或内部 ID），不得替代临床解释所需的医学证据；"
         "[FACT-数字] 只用于标示已授权的个人健康档案/病史/实际用药/健康记忆；[KB-数字] 用于标示已审医学文献/指南依据；"
+        "当「医学依据」提供了 LDL-C、脂蛋白(a) 等重要异常指标的对应 [KB-数字] 文献时，解释其临床意义、遗传背景或心血管风险须紧邻对应句子标注 [KB-数字]，不得仅用 [REPORT-数字] 证明医学结论；若某条 [KB-数字] 文献针对的是指标异常情形而本报告对应指标处于参考范围内（如胆红素正常），则勿生硬套用该条文献。"
         "通用医学常识用「一般来说」等自然表述且不挂编号。同一段落内对同一来源无需反复堆砌相同编号。"
         "严格区分实验室参考范围、疾病诊断界值、风险分层与个体化治疗目标（例如血脂、血糖、血压即使在常规参考范围内，不同风险分层或已有诊断者的控制目标也可能更严格）。"
         "沿用报告时点和已算好的变化，不能把历史报告当作现状、用药计划当作已服用，或把相关性写成因果。"
@@ -50,7 +58,7 @@ ALIASES = {
     "脂蛋白(a)": (r"(?<!载)脂蛋白\s*(?:[（(]\s*(?:lp\s*[（(]?\s*)?a\s*[)）](?:[)）])?|a(?![A-Za-z0-9]))"
                  r"|(?<![A-Za-z0-9])(?:Lp\s*[（(]\s*a\s*[)）]|LPA)(?![A-Za-z0-9])"),
     "载脂蛋白A1": r"(?:载脂蛋白|(?<![A-Za-z0-9])Apo)\s*[-－]?\s*A[-－]?\s*[1I](?![A-Za-z0-9])",
-    "载脂蛋白B": r"(?:载脂蛋白|(?<![A-Za-z0-9])Apo)\s*[-－]?\s*B(?![A-Za-z0-9])",
+    "载脂蛋白B": r"(?:载脂蛋白|(?<![A-Za-z0-9])Apo)\s*[-－]?\s*B(?:100)?(?![A-Za-z0-9])",
     "载脂蛋白E": r"(?:载脂蛋白|(?<![A-Za-z0-9])Apo)\s*[-－]?\s*E(?![A-Za-z0-9])",
     "肌酐": r"肌酐|(?<![A-Za-z])(?:CREA|creatinine)(?![A-Za-z])", "尿酸": r"尿酸|(?<![A-Za-z0-9-])UA(?![A-Za-z0-9-])",
     "估算肾小球滤过率": r"(?:估算)?肾小球滤过率|(?<![A-Za-z])eGFR(?![A-Za-z])",
@@ -61,7 +69,7 @@ ALIASES = {
     "促甲状腺激素": r"促甲状腺(?:激素|素)|(?<![A-Za-z])TSH(?![A-Za-z])",
     "游离甲状腺素": r"游离(?:甲状腺素|[Tt]4)|(?<![A-Za-z])FT4(?![A-Za-z0-9])",
     "游离三碘甲状腺原氨酸": r"游离(?:三碘甲状腺原氨酸|[Tt]3)|(?<![A-Za-z])FT3(?![A-Za-z0-9])",
-    "肌酸激酶同工酶MB": r"肌酸激酶同工酶\s*MB",
+    "肌酸激酶同工酶MB": r"肌酸激酶同工酶\s*MB|(?<![A-Za-z0-9-])CK\s*[-－]?\s*MB(?![A-Za-z0-9-])",
 }
 UNIT = re.compile(MEASUREMENT_UNIT, re.I)
 VISION_OCR_HEADER = '【云端表格识别】'
@@ -70,9 +78,24 @@ _PASTED_REPORT_COLUMNS = re.compile(r'参考(?:区间|范围|值)?|结果|项目
 _ANALYTE_START = re.compile('|'.join(f'(?:{alias})' for alias in ALIASES.values()), re.I)
 _UNITLESS_ANALYTES = {entry['name'] for entry in CATALOG.values() if not entry['unit']}
 _REFERENCE_LABEL = re.compile(r'^(?:报告)?参考(?:值|区间|范围)?\s*[:：]?\s*')
+_RISK_TARGET_OP_MAP = {
+    '<': '<', '＜': '<', '小于': '<', '低于': '<',
+    '<=': '<=', '≤': '<=', '不超过': '<=', '不高于': '<=',
+    '>': '>', '＞': '>', '大于': '>', '高于': '>',
+    '>=': '>=', '≥': '>=', '不低于': '>=', '不少于': '>=',
+}
+_RISK_TARGET_ITEM = re.compile(
+    rf'(?P<tier>超高危|极高危|很高危|高危|低中危|中低危|中危|低危)\s*'
+    rf'(?:(?:人群|患者|组)?\s*(?:治疗|控制|降脂)?(?:目标|参考|界值)(?:值)?)?\s*[:：]?\s*'
+    rf'(?P<op><=|>=|≤|≥|<|>|＜|＞|小于|低于|不超过|不高于|不低于|不少于)\s*'
+    rf'(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{MEASUREMENT_UNIT})?',
+    re.I,
+)
 _RISK_TARGETS = re.compile(
-    r'(?:[\s|，,；;]*(?:超高危|极高危|高危|低中危|中低危|中危|低危)\s*目标(?:值)?'
-    r'\s*[:：]?\s*[<>≤≥＜＞=]*\s*\d+(?:\.\d+)?)+'
+    r'(?:[\s|，,；;、/：:]*(?:超高危|极高危|很高危|高危|低中危|中低危|中危|低危)\s*'
+    r'(?:(?:人群|患者|组)?\s*(?:治疗|控制|降脂)?(?:目标|参考|界值)(?:值)?)?\s*[:：]?\s*'
+    r'(?:<=|>=|≤|≥|<|>|＜|＞|小于|低于|不超过|不高于|不低于|不少于)\s*\d+(?:\.\d+)?)+',
+    re.I,
 )
 
 
@@ -88,6 +111,98 @@ def _table_reference(text):
     if len(units) > 1 or (suffix and not _RISK_TARGETS.fullmatch(suffix)):
         return text, ''
     return match[0], next(iter(units), '')
+
+
+def extract_report_target_notes(text, items=None):
+    """Extract printed risk-tier target tables from report OCR rows or footnote lines."""
+    if not text:
+        return []
+    structured = text.startswith(VISION_OCR_HEADER)
+    item_units = {}
+    for row in (items or ()):
+        if row.get('name') and row.get('unit'):
+            item_units.setdefault(row['name'], canonical_unit(row['unit']))
+    code_by_name = {}
+    for code, meta in CATALOG.items():
+        code_by_name.setdefault(meta['name'], code)
+
+    grouped = {}
+
+    def _add_targets(analyte_name, raw_segment, default_unit=''):
+        matches = list(_RISK_TARGET_ITEM.finditer(raw_segment))
+        if not matches:
+            return
+        inferred_unit = default_unit
+        if not inferred_unit:
+            units_in_line = [canonical_unit(m['unit']) for m in matches if m['unit']]
+            if units_in_line:
+                inferred_unit = units_in_line[0]
+            elif analyte_name and analyte_name in item_units:
+                inferred_unit = item_units[analyte_name]
+            elif analyte_name and analyte_name in code_by_name:
+                inferred_unit = CATALOG[code_by_name[analyte_name]]['unit']
+        key = analyte_name or '报告附带分层目标'
+        entry = grouped.setdefault(key, {
+            '指标': analyte_name or '未指明指标',
+            'code': code_by_name.get(analyte_name, '') if analyte_name else '',
+            '来源': '原报告附带参考目标',
+            '使用限制': '仅反映原报告印制的分层目标参考表，不等同于普通实验室参考范围；未完成整体风险分层前，不得擅自为个人指定适用层级或目标值。',
+            '分级目标': [],
+            '_seen': set(),
+        })
+        for match in matches:
+            tier = match['tier']
+            op = _RISK_TARGET_OP_MAP.get(match['op'], match['op'])
+            val = float(match['value'])
+            unit = canonical_unit(match['unit']) if match['unit'] else inferred_unit
+            sig = (tier, op, val, unit)
+            if sig in entry['_seen']:
+                continue
+            entry['_seen'].add(sig)
+            expr = f'{tier} {op} {match["value"]}' + (f' {unit}' if unit else '')
+            entry['分级目标'].append({
+                '风险层级': tier,
+                '运算符': op,
+                '目标值': val,
+                '单位': unit,
+                '原文表达': expr,
+            })
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if structured and '|' in stripped:
+            cells = [cell.strip() for cell in stripped.split('|')]
+            if len(cells) == 4 and _RISK_TARGET_ITEM.search(cells[3]):
+                analyte = None
+                for name, alias in ALIASES.items():
+                    if re.search(alias, cells[0], re.I):
+                        analyte = name
+                        break
+                unit_match = UNIT.search(cells[2])
+                row_unit = canonical_unit(unit_match[0]) if unit_match else ''
+                _add_targets(analyte or cells[0], cells[3], default_unit=row_unit)
+            continue
+        explicit_note = stripped.startswith('报告附带参考目标：')
+        note_body = stripped.split('：', 1)[1].strip() if explicit_note else stripped
+        matches = list(_RISK_TARGET_ITEM.finditer(note_body))
+        if not matches:
+            continue
+        analyte = None
+        for name, alias in ALIASES.items():
+            if re.search(alias, note_body, re.I):
+                analyte = name
+                break
+        if explicit_note or len(matches) >= 2 or analyte:
+            _add_targets(analyte, note_body)
+
+    result = []
+    for entry in grouped.values():
+        entry.pop('_seen', None)
+        if entry['分级目标']:
+            result.append(entry)
+    return result
 
 
 _GENERIC_ROW_SKIP = re.compile(

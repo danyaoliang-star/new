@@ -197,5 +197,48 @@
         "page": null
       }
     ]
+  },
+  {
+    "source_key": "eas-lpa-consensus-2022",
+    "title": "EAS 脂蛋白(a)共识（2022）",
+    "publisher": "European Atherosclerosis Society",
+    "version": "2022 / 条目修订 1",
+    "published_on": "2022-08-14",
+    "url": "https://academic.oup.com/eurheartj/article/43/39/3925/6670882",
+    "rights": "基于 EAS 2022 公开共识的独立中文要点摘要，保留官方出处链接，不复制原文全文。",
+    "chunks": [
+      {
+        "entry_key": "eas-lpa-genetics-risk",
+        "title": "Lp(a) 遗传背景与总体心血管风险",
+        "summary": "脂蛋白(a)（Lp(a)）水平很大程度受遗传影响，其与动脉粥样硬化性心血管病风险呈连续关联，即使低密度脂蛋白胆固醇不高，这一关联仍可存在。风险应结合其他危险因素一起评估。",
+        "category": "lipids",
+        "indicator_code": "lpa",
+        "standard_name": "脂蛋白(a)",
+        "topic": "management",
+        "aliases": ["脂蛋白(a)", "脂蛋白a", "lp(a)", "lpa", "lipoprotein(a)"],
+        "keywords": ["心血管风险", "遗传", "动脉粥样硬化", "风险评估"],
+        "audience": "成人血脂与心血管风险科普",
+        "required_facts": ["adult"],
+        "applicability": "成人一般风险解释。不支持单项数值直接指定个体分层。",
+        "section": "Epidemiology and genetics; recommendations for managing high Lp(a)",
+        "page": null
+      },
+      {
+        "entry_key": "eas-lpa-units-retest",
+        "title": "脂蛋白(a)报告单位与重复检测",
+        "summary": "对同一种质量浓度可做单位等价换算。该共识不推荐使用通用系数将 Lp(a) 的质量浓度（mg/dL）与摩尔浓度（nmol/L）互换。成人通常一次测量即可用于风险评估，部分肾病、肝病或急性感染等情况例外。",
+        "category": "lipids",
+        "indicator_code": "lpa",
+        "standard_name": "脂蛋白(a)",
+        "topic": "measurement",
+        "aliases": ["脂蛋白(a)", "脂蛋白a", "lp(a)", "lpa", "mg/dl", "mg/l", "nmol/l"],
+        "keywords": ["单位换算", "质量浓度", "摩尔浓度", "重复检测"],
+        "audience": "成人血脂检验解读",
+        "required_facts": ["adult"],
+        "applicability": "成人风险评估及检验方法。不能为个人指定复查间隔。",
+        "section": "Lp(a) measurement; Lp(a) testing",
+        "page": null
+      }
+    ]
   }
 ]

@@ -164,6 +164,9 @@ def main():
                 ASSISTANT_API_KEY='stage4c1-controlled-key',
                 ASSISTANT_MODEL='stage4c1-controlled-model',
                 ASSISTANT_API_BASE=destination,
+                REPORT_OCR_GEMINI_API_KEY='stage4c1-controlled-ocr-key',
+                REPORT_OCR_GEMINI_MODEL='gemini-controlled-ocr',
+                OCR_WORKER='1',
                 NO_PROXY='127.0.0.1,localhost',
             )
         elif args.mode == 'gemini':
@@ -233,6 +236,29 @@ def main():
                     f'{(" " + cites) if cites else ""}{kb_cite}'
                 ).strip()
 
+            def controlled_vision_ocr(path, mime, key, authorize=None, **_kw):
+                if authorize:
+                    authorize()
+                return {
+                    'report_date': '2025-08-15',
+                    'date_candidates': [{'date': '2025-08-15', 'label': '报告日期', 'page': 1, 'snippet': '报告日期：2025-08-15'}],
+                    'ocr_text': '报告日期：2025-08-15\nLDL-C | 3.45 | mmol/L | 0.00-3.40\nHDL-C | 1.35 | mmol/L | 1.00-2.00\n谷丙转氨酶 | 46 | IU/L | 9-50',
+                }
+
+            def controlled_report_analysis(db, account, member, reports, prepared, *, destination=None, **_kw):
+                rep_ids = [rep.id for rep, _ in reports]
+                cites = ' '.join(f'[REPORT-{rid:03d}]' for rid in rep_ids) if rep_ids else ''
+                text = (
+                    '## 核心结论\n\n'
+                    f'报告已完成识别与综合解读：低密度脂蛋白胆固醇（LDL-C）略高于参考范围上限，肝酶处于参考区间内 {cites}。\n\n'
+                    '1. **血脂观察**：建议保持低脂清淡饮食与规律温和活动，结合既往记录持续观察变化。\n'
+                    '2. **后续建议**：具体风险分层与用药评估请携带报告原件咨询医生。'
+                ).strip()
+                versions = health.report_stream_snapshot(db, member.id, rep_ids) if rep_ids else {}
+                return health.pipeline.Result(text, 'model', report_sources=tuple(rep_ids), report_versions=versions)
+
+            health.recognize_report_with_vision = controlled_vision_ocr
+            health.run_report_analysis = controlled_report_analysis
             health.memory_foundation.extract_from_gemini = controlled_extraction
             health.grounded_chat_reply = controlled_grounded_reply
             count_calls(health, 'grounded_chat_reply', 'model')

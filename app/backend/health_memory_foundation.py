@@ -75,6 +75,7 @@ class ContextInput(health_facts.FactInputModel):
     report_ids: list[int] = Field(default_factory=list, max_length=6)
     include_report_history: bool = Field(False, strict=True)
     include_health_context: bool = Field(True, strict=True)
+    include_long_term_memory: bool | None = Field(None, strict=True)
     model_destination: str | None = Field(None, max_length=500)
 
 
@@ -551,6 +552,25 @@ def _build_clinical_domains():
 
 
 _FACT_TOPICS = _build_clinical_domains()
+_REPORT_COMORBIDITY_GROUPS = (
+    tuple(sorted({
+        health_facts.comparable_name(t)
+        for t in (
+            '血脂', '胆固醇', '甘油三酯', '高脂血症', '血脂异常', '低密度脂蛋白', '高密度脂蛋白', '脂蛋白', 'ldl', 'hdl', 'tc', 'tg',
+            '血压', '高血压', '原发性高血压', '收缩压', '舒张压',
+            '血糖', '空腹血糖', '糖化血红蛋白', '糖尿病', '高血糖', '胰岛素抵抗', 'fbg', 'hba1c',
+            '心血管', '心脏', '冠心病', '早发冠心病', '动脉粥样硬化', '心肌梗死', '脑卒中', '脑梗', '中风', 'ascvd',
+            '尿酸', '高尿酸', '高尿酸血症', '痛风',
+            '脂肪肝', '肝功能', '肝酶', '转氨酶', '谷丙转氨酶', '谷草转氨酶', '谷氨酰转肽酶', 'alt', 'ast', 'ggt',
+        )
+    })),
+    tuple(sorted({
+        health_facts.comparable_name(t)
+        for t in (
+            '肾功能', '肌酐', '肾小球滤过率', '慢性肾病', '肾病', '蛋白尿', '尿蛋白', '高血压', '糖尿病', '尿酸', '痛风',
+        )
+    })),
+)
 _ALL_CLINICAL_TERMS = frozenset(term for group in _FACT_TOPICS for term in group)
 _UNRELATED_ANATOMY = re.compile(r'膝|关节|爬楼|楼梯|腰椎|颈椎|骨折|扭伤|牙痛|耳鸣|听力|感冒|发烧|皮疹')
 _HEALTH_CONTEXT_TOPIC = re.compile(
@@ -754,7 +774,7 @@ def is_open_personal_health_consultation(question: str, *, prior_questions=()) -
 
 def model_context_rows(rows, question, *, sections=None, member_relation=None, self_profile: bool | None = None,
                        owner_session: bool = True, prior_questions=(), allow_implicit_family_risk: bool = False,
-                       explicit_member_bound: bool = False):
+                       explicit_member_bound: bool = False, report_clinical_scope: bool = False):
     effective_text = _effective_topic_text(question, prior_questions)
     query = health_facts.comparable_name(effective_text)
     direct_query = health_facts.comparable_name(question)
@@ -829,6 +849,8 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
                                               and bool(re.search(r'家族(?:病)?史|(?:哪些|什么)病|家里人的病史', question)))
             elif implicit_family_risk:
                 relevant = exact or topic or broad_open_health
+            elif report_clinical_scope and own_scope:
+                relevant = exact or topic or _same_topic(query, name, _REPORT_COMORBIDITY_GROUPS)
             elif broad_open_health:
                 relevant = True
             else:
@@ -840,7 +862,7 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
                 relevant = exact and include_prescribed
             else:
                 relevant = exact or (not medication_names and bool(
-                    (data.get('status') == 'active' and (_CURRENT_MEDICATION.search(question) or open_personal))
+                    (data.get('status') == 'active' and (_CURRENT_MEDICATION.search(question) or open_personal or report_clinical_scope))
                     or (_PAST_MEDICATION.search(question) and re.search(r'药|服用', question) and data.get('status') != 'active')))
         elif kind == 'allergy':
             relevant = exact or bool(re.search(r'(?:我的|本人|该成员|当前成员)(?:既往)?过敏(?:史|记录)|过敏原有哪些', question))
@@ -849,13 +871,21 @@ def model_context_rows(rows, question, *, sections=None, member_relation=None, s
             relevant = (
                 exact
                 or _same_topic(query, habit_text, _HABIT_INTERESTS)
-                or ((bool(_LIFESTYLE_MGMT_CUES.search(question)) or open_personal) and row['record_type'] in ('barrier', 'habit', 'preference'))
+                or ((bool(_LIFESTYLE_MGMT_CUES.search(question)) or open_personal or report_clinical_scope)
+                    and row['record_type'] in ('barrier', 'habit', 'preference'))
             )
         else:
             relevant = exact or (kind == 'history' and (
                 clinical_topic_matches(history_query, name)
+                or (report_clinical_scope and row['record_type'] != 'denied_history'
+                    and _same_topic(history_query, name, _REPORT_COMORBIDITY_GROUPS))
                 or (broad_open_health and row['record_type'] != 'denied_history')
             ))
         if relevant:
-            matching.append((not exact, kind == 'family_history' and not family_scope, row))
-    return [row for _, _, row in sorted(matching, key=lambda result: (result[0], result[1]))]
+            priority = (
+                0 if exact else 1,
+                1 if (report_clinical_scope and kind == 'habit') else 0,
+                1 if (kind == 'family_history' and not family_scope) else 0,
+            )
+            matching.append((priority, row))
+    return [row for _, row in sorted(matching, key=lambda result: result[0])]

@@ -28,7 +28,7 @@ INDICATOR_TERMS = {
     "lpa": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
     "lpa_nmol": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
     "lpa_mg_l": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
-    "apob": ("载脂蛋白B", "ApoB"),
+    "apob": ("载脂蛋白B", "载脂蛋白B100", "ApoB", "ApoB100"),
     "apoa1": ("载脂蛋白A1", "ApoA1"),
     "apoe": ("载脂蛋白E", "ApoE"),
     "alt": ("谷丙转氨酶", "丙氨酸氨基转移酶", "ALT"),
@@ -53,7 +53,7 @@ INDICATOR_TERMS = {
     "tsh": ("促甲状腺激素", "促甲状腺素", "TSH"),
     "ft4": ("游离甲状腺素", "游离T4", "FT4"),
     "ft3": ("游离三碘甲状腺原氨酸", "游离T3", "FT3"),
-    "ckmb": ("肌酸激酶同工酶MB", "CK-MB"),
+    "ckmb": ("肌酸激酶同工酶MB", "CK-MB", "CKMB"),
 }
 UNSUPPORTED_INDICATOR_TERMS = (
     "中性粒细胞", "淋巴细胞", "C反应蛋白", "CRP", "ESR", "D-二聚体", "D-dimer",
@@ -92,10 +92,31 @@ CHANGE = re.compile(rf'(?:下降|升高|上升|增加|减少|高出|低于|差�
                     rf'\s*(?:(?P<boundary>(?:报告|实验室)?(?:的)?参考(?:范围)?(?:上限|下限)))?'
                     rf'\s*(?:为|约)?\s*(?P<value>[-+]?\d+(?:\.\d+)?)\s*(?P<unit>个百分点|{UNIT_PATTERN})', re.I)
 LAB_MULTIPLE = re.compile(r'\s*(?P<value>\d+(?:\.\d+)?)\s*倍\s*(?:于|的)?\s*(?:参考)?(?P<limit>上限|下限)')
-RESTATED_READING = re.compile(rf'(?:换算(?:后|为|成)|折合|相当于)\s*(?:为|是|约)?\s*'
+RESTATED_READING = re.compile(rf'(?:换算(?:后|为|成)|折合|相当于|等价(?:质量浓度)?)\s*(?:为|是|约|[:：])?\s*'
                               rf'(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})', re.I)
-LAB_BOUND = re.compile(rf'(?:报告|实验室)(?:的)?参考(?:范围|区间)?(?P<bound>上限|下限)\s*(?:为|是|[:：])?\s*'
+LAB_BOUND = re.compile(rf'(?:报告|实验室)(?:的)?(?:常规)?参考(?:范围|区间|值)?(?P<bound>上限|下限)\s*(?:为|是|[:：])?\s*'
                        rf'(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})?', re.I)
+LAB_RANGE = re.compile(
+    rf'(?:(?:本次|该次|原)?(?:报告|实验室)?(?:标注的?|所载的?)?(?:常规)?参考(?:范围|区间|值)\s*(?:为|是|[:：])?\s*[（(]?|'
+    rf'(?:高于|低于|超出|处于|位于|在)(?:(?:本次|该次)?报告)?(?:常规)?参考(?:范围|区间)\s*[（(])\s*'
+    rf'(?P<low>\d+(?:\.\d+)?)\s*[-‐‑–—−－~～至]+\s*(?P<high>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})?',
+    re.I,
+)
+_READING_LABEL_PREFIX = re.compile(
+    r'^\s*[)）\]】]?\s*(?:[:：]|为|是)?\s*'
+    r'(?:(?:本次|该次)?(?:实测值|实测数值|测定值|检测值|检测结果|实测结果|结果|读数|水平|数值)\s*(?:[:：]|为|是)?\s*)?'
+)
+_INLINE_PAREN_READING = re.compile(
+    rf'^\s*[（(]\s*(?P<approx>大约|约)?\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})'
+    r'(?!\s*[-‐‑–—−－~～至])',
+    re.I,
+)
+_LINE_LABELED_READING = re.compile(
+    rf'(?:^|[\s\-*•·])(?:本次)?(?:实测值|实测数值|测定值|检测值|检测结果|实测结果)\s*(?:[:：]|为|是)?\s*'
+    rf'(?P<approx>大约|约)?\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})?',
+    re.I,
+)
+_MD_SECTION_HEADER = re.compile(r'^\s*#{1,6}\s+')
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -481,8 +502,11 @@ def validate_report_answer(answer, context):
                 "不能确诊", "无法确诊", "不足以确诊", "不代表你", "不代表您",
                 "不能说明你", "不能说明您", "不能表明你", "不能表明您", "不是说你", "不是说您")):
             continue
-        if not any(label in attribution for label in ("自述", "用户记录", "健康记忆", "档案记录")):
+        if not any(label in attribution for label in ("自述", "用户记录", "健康记忆", "档案记录", "原件", "原报告", "页眉", "医生记录", "既有诊断")):
             return False, "回答把没有医生诊断依据的结果说成了确定诊断"
+
+    if '总白蛋白' in answer:
+        return False, '指标名称不准确：请区分总蛋白、白蛋白、球蛋白与白球比，勿使用「总白蛋白」'
 
     references = reference_calculations(context)
     calculations = comparison_calculations(context) + references
@@ -523,20 +547,75 @@ def validate_report_answer(answer, context):
 
     # Bind only the number immediately attached to the analyte. Never search ahead
     # for an equals sign: DBIL + IBIL = TBIL is not a second DBIL measurement.
+    active_codes = set()
+    stated_bounds = {}
+
+    def _single_name(code_set):
+        canonical_names = {CATALOG[c]['name'] for c in code_set if c in CATALOG}
+        return next(iter(canonical_names)) if len(canonical_names) == 1 else None
+
+    def _nearest_codes(name_matches, offset, fallback_codes):
+        preceding = [m for m in name_matches if m.start() < offset]
+        if preceding:
+            last = preceding[-1]
+            if last.group('non_hdl'):
+                return set()
+            return set(ALIAS_CODES.get(last[0].casefold(), ()))
+        if not name_matches:
+            return set(fallback_codes)
+        all_codes = {c for m in name_matches if not m.group('non_hdl') for c in ALIAS_CODES.get(m[0].casefold(), ())}
+        return all_codes if _single_name(all_codes) else set()
+
+    def _record_bound(canonical_name, kind, value_str, unit_str, rows):
+        if not canonical_name or not rows:
+            return True
+        distinct_ranges = {(r.get('reference_low'), r.get('reference_high'), r.get('unit')) for r in rows}
+        if len(distinct_ranges) != 1:
+            return True
+        base_row = rows[0]
+        target = float(value_str)
+        if unit_str and base_row.get('unit'):
+            converted = convert_measurement(base_row['code'], target, unit_str, base_row['unit'])
+            if converted is not None:
+                target = converted
+        seen = stated_bounds.setdefault((canonical_name, kind), [])
+        for prev in seen:
+            if abs(prev - target) > 1e-4:
+                return False
+        seen.append(target)
+        return True
+
     for sentence in re.split(r'[。；;\n]', text):
         if re.search(r'(?:家庭|居家)(?:自测)?血压(?:记录|读数|分别|为|是|约|[：:]|\s)*\d{2,3}\s*/\s*\d{2,3}', sentence):
             pressure = by_code.get('sbp', []) + by_code.get('dbp', [])
             if pressure and not any(re.search(r'家庭|居家', row.get('condition') or '') for row in pressure):
                 return False, '未注明测量场所的血压记录被写成家庭血压'
         names = list(ANALYTE.finditer(sentence))
+        sentence_codes = {c for n in names if not n.group('non_hdl') for c in ALIAS_CODES.get(n[0].casefold(), ())}
+        if _MD_SECTION_HEADER.match(sentence) and not sentence_codes:
+            active_codes = set()
+        elif _single_name(sentence_codes):
+            active_codes = sentence_codes
+        elif len({CATALOG[c]['name'] for c in sentence_codes if c in CATALOG}) > 1:
+            active_codes = set()
+
         for index, name in enumerate(names):
             tail = sentence[name.end():names[index + 1].start() if index + 1 < len(names) else None]
             # A date after the analyte introduces the reading; the year isn't its value.
             tail = re.sub(r'^\s*[：:]?\s*\d{4}(?:-\d{1,2}(?:-\d{1,2})?|年(?:\d{1,2}月(?:\d{1,2}日)?)?)',
                           '', tail, count=1)
             if name.group('non_hdl'):
-                tail = tail.lstrip(' |')
+                if (LAB_RANGE.search(tail) or LAB_BOUND.search(tail)) and not re.search(r'未提供|无(?:报告)?参考|没有(?:报告)?参考', tail):
+                    return False, '计算指标非HDL-C在原报告中未提供参考范围'
+                tail = re.sub(r'^\s*[（(][^）)\n]{1,36}[）)]\s*', '', tail.lstrip(' |'))
             claim = READING.match(tail)
+            if not claim:
+                if paren_claim := _INLINE_PAREN_READING.match(tail):
+                    claim = paren_claim
+                else:
+                    labeled_tail = _READING_LABEL_PREFIX.sub('', tail, count=1)
+                    if labeled_tail != tail and not re.match(r'\d+(?:\.\d+)?\s*[-‐‑–—−－~～至]+\s*\d+(?:\.\d+)?', labeled_tail):
+                        claim = READING.match(labeled_tail)
             if not claim:
                 continue
             if re.search(r'如果|若|例如|一般|通常|建议目标|目标值|建议检查', sentence[:name.start()]):
@@ -560,7 +639,9 @@ def validate_report_answer(answer, context):
             unit = canonical_unit(claim['unit'] or '')
             token = claim['value']
             tolerance = rounding_tolerance(token) if claim['approx'] else 1e-7
-            if multiple := LAB_MULTIPLE.match(sentence, name.end() + claim.start('value')):
+            # Guard: skip if this number is actually a multiple of the reference bound.
+            claim_start_in_sentence = sentence.find(token, name.end())
+            if claim_start_in_sentence >= 0 and (multiple := LAB_MULTIPLE.match(sentence, claim_start_in_sentence)):
                 boundary = 'reference_high' if multiple['limit'] == '上限' else 'reference_low'
                 if not any(row.get(boundary) and abs(row['value'] / row[boundary] - float(token)) <= rounding_tolerance(token)
                            for row in rows):
@@ -574,25 +655,63 @@ def validate_report_answer(answer, context):
             if not any(matches_value(r, 'value', token, unit, tolerance) for r in rows):
                 return False, '回答包含没有来源支持的' + name[0] + '实测值'
 
+        if not names and active_codes and not re.search(r'疑点|不参与|识别错误|冲突|如果|若|例如|一般|通常', sentence):
+            if labeled := _LINE_LABELED_READING.search(sentence):
+                rows = [r for code in active_codes for r in by_code.get(code, ())]
+                if rows:
+                    unit = canonical_unit(labeled['unit'] or '')
+                    token = labeled['value']
+                    tolerance = rounding_tolerance(token) if labeled['approx'] else 1e-7
+                    if not any(matches_value(r, 'value', token, unit, tolerance) for r in rows):
+                        return False, '回答包含没有来源支持的' + (_single_name(active_codes) or '指标') + '实测值'
+
         codes = {c for n in names for c in ALIAS_CODES.get(n[0].casefold(), ())}
         for conversion in RESTATED_READING.finditer(sentence):
             preceding = [name for name in names if name.start() < conversion.start()]
-            if not preceding:
+            if preceding:
+                subject = preceding[-1]
+                tail_before_conv = _READING_LABEL_PREFIX.sub('', sentence[subject.end():conversion.start()], count=1)
+                if not (READING.match(sentence[subject.end():conversion.start()]) or READING.match(tail_before_conv)):
+                    continue
+                target_codes = ALIAS_CODES.get(subject[0].casefold(), ())
+            elif active_codes:
+                target_codes = active_codes
+            else:
                 continue
-            subject = preceding[-1]
-            if not READING.match(sentence[subject.end():conversion.start()]):
-                continue
-            rows = [row for code in ALIAS_CODES.get(subject[0].casefold(), ()) for row in by_code.get(code, ())]
+            rows = [row for code in target_codes for row in by_code.get(code, ())]
             if rows and not any(matches_value(row, 'value', conversion['value'], conversion['unit'],
                                               rounding_tolerance(conversion['value'])) for row in rows):
                 return False, '指标单位换算错误或两种单位无法可靠换算'
+        for lab_range in LAB_RANGE.finditer(sentence):
+            if re.search(r'如果|若|例如|一般人群|健康成年|指南建议', sentence[:lab_range.start()]):
+                continue
+            target_codes = _nearest_codes(names, lab_range.start(), active_codes)
+            canonical_name = _single_name(target_codes)
+            if not canonical_name:
+                continue
+            rows = [row for code in target_codes for row in by_code.get(code, ())]
+            unit = canonical_unit(lab_range['unit'] or '')
+            if rows and not any(
+                matches_value(row, 'reference_low', lab_range['low'], unit, 1e-7)
+                and matches_value(row, 'reference_high', lab_range['high'], unit, 1e-7)
+                for row in rows
+            ):
+                return False, '实验室参考界限与报告不符'
+            if not (_record_bound(canonical_name, 'low', lab_range['low'], unit, rows)
+                    and _record_bound(canonical_name, 'high', lab_range['high'], unit, rows)):
+                return False, '同一回答内部参考范围存在矛盾'
         for bound in LAB_BOUND.finditer(sentence):
-            if len({CATALOG[code]['name'] for code in codes}) != 1:
+            target_codes = _nearest_codes(names, bound.start(), active_codes)
+            canonical_name = _single_name(target_codes)
+            if not canonical_name:
                 continue
             field = 'reference_high' if bound['bound'] == '上限' else 'reference_low'
-            rows = [row for code in codes for row in by_code.get(code, ())]
-            if rows and not any(matches_value(row, field, bound['value'], bound['unit'], 1e-7) for row in rows):
+            rows = [row for code in target_codes for row in by_code.get(code, ())]
+            unit = canonical_unit(bound['unit'] or '')
+            if rows and not any(matches_value(row, field, bound['value'], unit, 1e-7) for row in rows):
                 return False, '实验室参考界限与报告不符'
+            if not _record_bound(canonical_name, 'high' if bound['bound'] == '上限' else 'low', bound['value'], unit, rows):
+                return False, '同一回答内部参考范围存在矛盾'
         population_effect = (re.search(r'研究|荟萃分析|临床试验|指南|人群|每(?:降低|下降|增加|升高)\s*\d', sentence)
                              and re.search(r'事件|死亡率|发病率|风险', sentence)
                              and bool(knowledge_ids.intersection(re.findall(r'\[(KB-[0-9A-Z_-]+)\]', sentence.upper())))

@@ -23,6 +23,8 @@ export type ReportDetails = {
     missing: string[]
     comparison?: { operator: string; boundary: number; unit: string; met: boolean }
   }[]
+  clinical_notes?: { report_id?: number | null; note: string }[]
+  derived_calculations?: { report_id?: number | null; name: string; value: number; unit: string; formula: string }[]
 }
 
 const props = defineProps<{ details: ReportDetails }>()
@@ -46,6 +48,13 @@ const abnormalCount = computed(() => props.details.readings.filter(isAbnormal).l
 <template>
   <details class="chat-report-source analysis-readings">
     <summary>全部报告读数与计算（{{ details.readings.length }} 项<template v-if="abnormalCount"> · {{ abnormalCount }} 项异常</template>）</summary>
+    <section v-if="details.clinical_notes?.length" class="clinical-header-notes">
+      <h4>原报告页眉临床诊断（医生原件记录）</h4>
+      <p v-for="item in details.clinical_notes" :key="(item.report_id ?? 'pasted') + ':' + item.note">
+        <template v-if="item.report_id">报告 #{{ item.report_id }}：</template>{{ item.note }}
+        <small>此为原报告页眉医生记录，不等同于本次 AI 根据检验数值作出的分析。</small>
+      </p>
+    </section>
     <section v-for="group in groups" :key="group.id ?? 'pasted'">
       <h4 v-if="group.id">报告 #{{ group.id }}<template v-if="group.readings[0]?.date"> · {{ group.readings[0].date }}</template></h4>
       <dl v-for="row in group.readings.filter(isAbnormal)" :key="row.id" class="analysis-reading">
@@ -72,6 +81,17 @@ const abnormalCount = computed(() => props.details.readings.filter(isAbnormal).l
         </dl>
       </details>
     </section>
+    <section v-if="details.derived_calculations?.length">
+      <h4>后端推导计算指标</h4>
+      <dl v-for="item in details.derived_calculations" :key="(item.report_id ?? 'pasted') + ':' + item.name" class="analysis-reading">
+        <dt>{{ item.name }}</dt>
+        <dd>
+          <b>{{ value(item.value) }} {{ item.unit }}</b>
+          <small>后端计算值（{{ item.formula }}）· 非原报告直接实测</small>
+          <small>原报告未提供参考范围</small>
+        </dd>
+      </dl>
+    </section>
     <section v-if="details.calculations.length">
       <h4>计算出的变化</h4>
       <p v-for="calculation in details.calculations" :key="`${calculation.code}:${calculation.from}:${calculation.to}`">
@@ -95,10 +115,12 @@ const abnormalCount = computed(() => props.details.readings.filter(isAbnormal).l
 </template>
 
 <style scoped>
-.analysis-readings section { display: grid; gap: .35rem; margin-top: .65rem }
-.analysis-readings h4, .analysis-readings p { margin: 0 }
-.analysis-reading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .4rem; margin: 0; padding: .4rem 0; border-top: 1px solid var(--line, #e8e3f0) }
-.analysis-reading dd { display: grid; gap: .2rem; margin: 0; text-align: right }
+.analysis-readings { margin-top: 0; border: 1px solid var(--border-subtle, #e3e8f0); border-radius: 10px; background: var(--bg-canvas, #f6f8fb); padding: 8px 10px; }
+.analysis-readings > summary { font-size: 13px; font-weight: 500; color: var(--text-primary, #141824); cursor: pointer; }
+.analysis-readings section { display: grid; gap: .35rem; margin-top: .6rem }
+.analysis-readings h4, .analysis-readings p { margin: 0; font-size: 13px }
+.analysis-reading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .4rem; margin: 0; padding: .4rem 0; border-top: 1px solid var(--border-subtle, #e3e8f0); font-size: 13px }
+.analysis-reading dd { display: grid; gap: .18rem; margin: 0; text-align: right }
 .analysis-reading dt, .analysis-reading dd { overflow-wrap: anywhere }
-.analysis-readings small { display: block; color: var(--muted, #625c71) }
+.analysis-readings small { display: block; color: var(--text-muted, #7b8496); font-size: 12px }
 </style>

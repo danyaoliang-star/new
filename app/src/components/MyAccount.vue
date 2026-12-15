@@ -23,6 +23,7 @@ onMounted(async () => {
     <section class="my-card my-identity"><span class="profile-avatar"><UserRound :size="27" /></span><div><h2>{{ user.name }}</h2><p>{{ user.username }} · {{ members.length }} 位家庭成员</p></div></section>
     <section class="my-card"><header><h2>健康服务</h2><button class="text-link" @click="emit('navigate', '健康总览')">总览<ChevronRight :size="16" /></button></header><div class="my-shortcuts"><button @click="emit('navigate', '病历夹')"><FileText :size="24" /><span>报告</span></button><button @click="emit('navigate', '慢病跟踪')"><Activity :size="24" /><span>趋势</span></button><button @click="emit('navigate', '生活计划')"><CalendarCheck :size="24" /><span>计划</span></button></div></section>
     <section class="my-card my-menu">
+      <button @click="emit('navigate', '隐私与 AI 授权')"><ShieldCheck :size="25" /><span>隐私与 AI 授权</span><ChevronRight :size="21" /></button>
       <button @click="emit('navigate', '健康档案')"><FolderHeart :size="25" /><span>健康档案</span><ChevronRight :size="21" /></button>
       <button @click="emit('navigate', '家庭成员')"><Users :size="25" /><span>我的家人</span><ChevronRight :size="21" /></button>
       <button @click="emit('navigate', '家庭对照')"><Network :size="25" /><span>家庭对照</span><ChevronRight :size="21" /></button>
@@ -58,7 +59,7 @@ onMounted(async () => {
     <section class="my-card settings-card"><h2>账号信息</h2><dl><dt>名称</dt><dd>{{ user.name }}</dd><dt>账号</dt><dd>{{ user.username }}</dd></dl></section>
     <section class="my-card settings-card"><h2>小康助手</h2><dl><dt>模型服务</dt><dd>{{ status }}</dd><dt>聊天记录</dt><dd>按账号、成员及对话分别保存</dd></dl></section>
     <button v-if="member.scopes.includes('manage')" class="my-card archive-action" @click="emit('navigate', 'RAG 检索调试')"><Activity :size="22" /><span><b>RAG 检索调试</b><small>查看召回、过滤与模型上下文</small></span><ChevronRight :size="19" /></button>
-    <section class="my-card settings-card"><h2><ShieldCheck :size="20" />资料与权限</h2><p>报告原件与聊天记录保存在本机。生成 AI 解读时，会将报告文字和指标发送给已配置的模型服务。</p><button class="text-link" @click="emit('navigate', '家庭成员')">管理家人与访问授权<ChevronRight :size="17" /></button></section>
+    <section class="my-card settings-card"><h2><ShieldCheck :size="20" />资料与权限</h2><p>报告原件与聊天记录保存在本机。每位家庭成员可独立配置报告云端识别、报告解读、历史指标、健康档案及长期记忆的分类授权，并可随时撤回。</p><div style="display:flex;flex-wrap:wrap;gap:10px 16px"><button class="text-link" @click="emit('navigate', '隐私与 AI 授权')">隐私与 AI 授权<ChevronRight :size="17" /></button><button class="text-link" @click="emit('navigate', '家庭成员')">管理家人与访问授权<ChevronRight :size="17" /></button></div></section>
     <button class="my-card logout-button" :disabled="busy" @click="emit('logout')"><LogOut :size="21" />退出登录</button>
   </section>
 </template>

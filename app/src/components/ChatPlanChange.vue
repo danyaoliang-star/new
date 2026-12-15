@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Calendar, Check, X } from 'lucide-vue-next'
+import { Calendar, Check, ChevronRight, X } from 'lucide-vue-next'
 
 type ChangeDiff = { field: string; label: string; before: string; after: string }
 
@@ -85,13 +85,17 @@ async function confirmChange() {
 </script>
 
 <template>
-  <section class="chat-plan-draft chat-plan-change" aria-label="正式计划变更草稿">
+  <section class="chat-plan-draft chat-plan-change" :class="{ 'is-confirmed': localState === 'applied' }" aria-label="正式计划变更草稿">
     <header class="chat-plan-draft-head">
       <div class="chat-plan-draft-title">
-        <Calendar :size="16" />
+        <span class="chat-plan-head-icon" :class="{ done: localState === 'applied' }">
+          <Check v-if="localState === 'applied'" :size="14" />
+          <Calendar v-else :size="14" />
+        </span>
         <strong>{{ ACTION_LABELS[changeDraft.action] || '调整正式计划' }} · {{ changeDraft.plan_title }}</strong>
         <span class="chat-plan-kind">{{ changeDraft.plan_kind }}</span>
       </div>
+      <span v-if="localState === 'applied'" class="chat-plan-status-pill">已更新</span>
     </header>
 
     <div v-if="superseded && localState === 'pending'" class="chat-plan-rejected">
@@ -99,9 +103,15 @@ async function confirmChange() {
     </div>
 
     <div v-else-if="localState === 'applied'" class="chat-plan-confirmed" role="status">
-      <p><Check :size="15" /> 已确认并更新原计划，历史打卡、健康限制与周复盘关联均已保留。</p>
+      <div class="chat-plan-confirmed-row">
+        <span class="plan-confirmed-badge" aria-hidden="true"><Check :size="15" :stroke-width="2.6" /></span>
+        <div class="chat-plan-confirmed-copy">
+          <b>已确认并更新原计划</b>
+          <p>历史打卡、健康限制与周复盘关联均已完整保留。</p>
+        </div>
+      </div>
       <div class="chat-plan-actions">
-        <button type="button" class="primary" @click="emit('openPlans')">前往「计划」查看</button>
+        <button type="button" class="primary wide" @click="emit('openPlans')">前往「计划」查看<ChevronRight :size="16" /></button>
       </div>
     </div>
 

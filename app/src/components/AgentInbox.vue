@@ -86,8 +86,8 @@ onUnmounted(() => { generation++; clearInterval(poll); window.removeEventListene
 </script>
 
 <template>
-  <details v-if="(inbox || error) && (canRead || canSupervise)" class="agent-inbox">
-    <summary>健康任务<span v-if="inbox?.cards.length"> · {{ inbox.cards.length }} 条</span></summary>
+  <details v-if="(inbox || error) && (canRead || canSupervise)" class="agent-inbox" :class="{ 'is-empty': !inbox?.cards.length && !error }">
+    <summary><span>健康任务</span><span v-if="inbox?.cards.length" class="inbox-badge">{{ inbox.cards.length }} 条待处理</span><small v-else-if="!error" class="inbox-quiet">暂无待办</small></summary>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <template v-if="inbox">
       <button v-if="inbox.enabled !== false" type="button" class="secondary" :disabled="busy" @click="settings = { ...inbox.subscription }">提醒设置</button>
@@ -152,13 +152,17 @@ onUnmounted(() => { generation++; clearInterval(poll); window.removeEventListene
 </template>
 
 <style scoped>
-.agent-inbox { margin: 8px 14px; padding: 10px 14px; border: 1px solid #dedcec; border-radius: 12px; background: #fbfaff; overflow: auto; max-height: 42vh; }
-.agent-inbox > summary { cursor: pointer; font-weight: 600; }
-.agent-inbox > button { margin: 10px 0; }
-.agent-inbox-card { padding: 12px 0; border-top: 1px solid #e1dff0; }
-.agent-inbox-card h3, .agent-inbox-card p { margin-bottom: 7px; }
-.agent-inbox-card > button { margin: 0 6px 7px 0; }
-.agent-inbox-form { display: grid; gap: 8px; margin: 10px 0; }
+.agent-inbox { margin: 6px auto 0; width: calc(100% - 24px); max-width: 740px; padding: 6px 12px; border: 1px solid var(--border-subtle, #e3e8f0); border-radius: 12px; background: var(--bg-canvas, #f6f8fb); overflow: auto; max-height: 40vh; font-size: 13px; }
+.agent-inbox.is-empty { background: transparent; border-color: transparent; padding: 2px 6px; }
+.agent-inbox > summary { cursor: pointer; font-weight: 500; display: flex; align-items: center; gap: 6px; color: var(--text-secondary, #4e5969); font-size: 12px; list-style: none; }
+.agent-inbox > summary::-webkit-details-marker { display: none; }
+.inbox-badge { padding: 1px 7px; border-radius: 999px; background: var(--accent-soft, #eef4ff); color: var(--accent, #2563eb); font-size: 11px; font-weight: 600; }
+.inbox-quiet { color: var(--text-muted, #7b8496); font-size: 11px; }
+.agent-inbox > button { margin: 8px 0; }
+.agent-inbox-card { padding: 10px 0; border-top: 1px solid var(--border-subtle, #e3e8f0); }
+.agent-inbox-card h3, .agent-inbox-card p { margin-bottom: 6px; }
+.agent-inbox-card > button { margin: 0 6px 6px 0; }
+.agent-inbox-form { display: grid; gap: 8px; margin: 8px 0; }
 .agent-inbox-form label { flex-direction: row; align-items: center; flex-wrap: wrap; }
-.agent-inbox-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 7px; }
+.agent-inbox-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
 </style>

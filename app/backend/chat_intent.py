@@ -84,10 +84,11 @@ def family_statement_clauses(question):
 
 
 _GENERIC_REPORT_INTERPRETATION = re.compile(
-    r'^(?:请|能不能|可以|麻烦)?(?:帮我|给我|帮忙)?(?:再|继续|接着)?'
-    r'(?:(?:综合)?(?:分析|解读|解释|解一下|看一看|看看|看)(?:一下|下)?'
-    r'(?:这|那|所选|最新|最近|刚才|上面)?(?:一份|一张|份|张|个|次|两份|几份)?'
-    r'(?:体检|检查|检验|化验)?(?:报告|单|结果)?(?:吧|吗|呢)?'
+    r'^(?:请|能不能|可以|麻烦)?(?:再|重新)?(?:帮我|给我|帮忙)?(?:再|重新|继续|接着)?'
+    r'(?:(?:综合|全面)?(?:分析|解读|解释|解一下|看一看|看看|看)(?:一下|下)?'
+    r'(?:这|那|所选|最新|最近|刚才|上面|本次)?(?:一份|一张|份|张|个|次|两份|几份)?'
+    r'(?:体检|检查|检验|化验)?(?:报告|单|结果)?'
+    r'(?:并?说明(?:关键|主要|重点)?(?:发现|异常|问题|结论|建议)|并?给出(?:管理|健康|复查)?(?:建议|方向)|吧|吗|呢)?'
     r'|(?:这|那|上面)(?:份|张|个|次)(?:体检|检查|检验|化验)?(?:报告|单)?(?:呢|怎么样|如何))$'
 )
 _REPORT_COMPARISON = re.compile(r'比较|对比|两次|两份|这俩|这两份|差值|差异|哪项.*变')
@@ -132,7 +133,8 @@ def is_comprehensive_synthesis_intent(question, *, has_explicit_reports=False, u
 
 def classify_chat_task(question, *, has_explicit_reports=False, has_bound_report=False, report_count=0,
                        pasted_report=False, memory_request=False, upload_help=False,
-                       followup_intent=None, knowledge_only=False, default_question=''):
+                       followup_intent=None, knowledge_only=False, default_question='',
+                       report_already_interpreted=False):
     """Classify the chat turn into one explicit routing category."""
     if upload_help:
         return 'upload_help'
@@ -147,8 +149,10 @@ def classify_chat_task(question, *, has_explicit_reports=False, has_bound_report
                                          memory_request=memory_request):
         return 'comprehensive_synthesis'
     if has_explicit_reports or has_bound_report:
-        if followup_intent == 'analysis' or is_full_report_interpretation(
+        if is_full_report_interpretation(
                 question, report_count=max(report_count, 1), default_question=default_question):
+            return 'report_interpretation'
+        if (has_explicit_reports or followup_intent == 'analysis') and not report_already_interpreted:
             return 'report_interpretation'
         return 'report_followup'
     if knowledge_only:
