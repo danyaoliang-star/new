@@ -9,7 +9,7 @@ import MemoryExtraction from './MemoryExtraction.vue'
 import ReportAnalysisDetails from './ReportAnalysisDetails.vue'
 import type { ReportDetails } from './ReportAnalysisDetails.vue'
 import ReportReview from './ReportReview.vue'
-import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus, MoreHorizontal, BookOpen, ShieldCheck, Lock, RotateCcw } from 'lucide-vue-next'
+import { ArrowUp, Plus, MessageCircle, FileHeart, FileText, Activity, CalendarCheck, HeartPulse, Menu, ChevronDown, ChevronRight, X, Square, SquarePen, Search, Pencil, Check, Copy, ImagePlus, MoreHorizontal, BookOpen, ShieldCheck, Lock, RotateCcw } from 'lucide-vue-next'
 import type { MedicalReport } from './MedicalFolder.vue'
 import MemberAvatar from './MemberAvatar.vue'
 import { reportTitle } from '../report-labels'
@@ -840,6 +840,29 @@ const outboundPreview = ref<OutboundPreview | null>(null)
 const outboundPreviewLoading = ref(false)
 const consentScopeNotice = ref('')
 const consentDialogError = ref('')
+const chatRememberChoice = ref(true)
+const chatConsentDetailsOpen = ref(false)
+const uploadRememberChoice = ref(true)
+const uploadConsentDetailsOpen = ref(false)
+
+async function confirmChatPrimary() {
+  consentReportAnalysis.value = true
+  if (chatRememberChoice.value) {
+    await confirmStandingAndSend()
+  } else {
+    await confirmConsentOnce()
+  }
+}
+
+async function confirmUploadPrimary() {
+  uploadConsentOcr.value = true
+  if (modelDestination.value) uploadConsentAnalysis.value = true
+  if (uploadRememberChoice.value) {
+    await confirmUploadStandingAndSend()
+  } else {
+    await confirmUploadOnceAndSend()
+  }
+}
 
 function onToggleChatConsentCategory(key: 'report_analysis' | 'report_history' | 'health_context' | 'long_term_memory' | 'vision_ocr', checked: boolean) {
   consentDialogError.value = ''
@@ -1145,6 +1168,8 @@ async function requestReportAnalysis(question: string, ids: number[], requireMod
     }
     if (preset?.notice) consentScopeNotice.value = preset.notice
     consentDialogError.value = ''
+    chatRememberChoice.value = !(policy?.mode === 'confirm_each' && policy.has_configured)
+    chatConsentDetailsOpen.value = !!(neededCategory && neededCategory !== 'report_analysis')
     choice = await new Promise<AnalysisChoice | null>(resolve => {
       resolveAnalysis = resolve
       pendingAnalysis.value = { ids: [...ids], destination: modelDestination.value, question, neededCategory }
@@ -1169,23 +1194,15 @@ function submitPrompt(question = input.value) {
   const synthesisQuestion = !isFamilyHistoryStatement(text)
     && /(?:之前|以前|历史|历次|过往).{0,10}(?:报告|体检|化验|检查)|(?:结合|综合).{0,20}(?:报告|体检|用药|病史|记录)|(?:血脂|肝功能|血糖|血压|肾功能|指标).{0,8}(?:变化|趋势)/.test(text)
     && /分析|解读|变化|趋势|评估|看看|总结|结合|综合/.test(text)
-  const reportReference = /(?:这|那)(?:份|张)(?:报告|单)|刚上传|(?:上一|前一|第[一二三四五六七八九十\d]+)项|这(?:项|次|个结果|些指标|和.{0,16}有(?:什么)?关系)|刚才的(?:数值|指标|结果)|报告.{0,12}(?:写|提示|显示|注明|标|说)/.test(text)
-  const focused = focusedReportIds()
-  const reportFollowup = focused.length > 0 && !synthesisQuestion && !isFamilyHistoryStatement(text)
-    && /(?:偏高|偏低|异常|升高|降低|超出|参考范围|参考区间|指标|血脂|血糖|胆固醇|转氨酶|肌酐|尿酸|需要吃药|要不要吃药|怎么(?:调|改善|控制|降|办)|复查|严重|原因|为什么|为何|怎么会|什么意思|饮食|运动)/.test(text)
-  const linked = shortAnalysis || reportReference || reportFollowup ? focused : []
-  const ids = selected.length ? selected : linked
-  const eligible = ids.every(id => props.reports.some(report => report.id === id && report.ocr_status === 'done'))
-  if (mentionsOcrError(text)) return send(text, eligible ? ids : [])
-  if (!eligible) return send(text, [])
-  if (synthesisQuestion && !selected.length) {
-    return requestReportAnalysis(text, [], true, { includeHistory: true, includeHealthContext: true })
-  }
   const reportQuestion = /报告|化验单|检查单|检验单|体检|化验结果/.test(text) && /分析|解读|看|异常|严重|解一下|意思|比较|对比/.test(text)
   const count = reportQuestion ? requestedCount(text) : null
   const clinicalMemoryQuestion = /风险|影响|原因|一起(?:用|吃)|相互作用|怎么(?:用|吃|治|预防)|是否需要|怎么理解|说明什么/.test(text)
   const memoryTask = /^(?:小康[，,、：:\s]*)?(?:请)?(?:帮我记住|记住|帮我记一下)/.test(text)
     || (!clinicalMemoryQuestion && !text.includes('用药计划') && /记住了什么|记得什么|健康记忆|对话记忆|我的过敏|我对什么过敏|我有哪些过敏|我的用药|我的家族病史/.test(text))
+  const uploadHelpPrompt = /(?:怎么|如何|怎样|哪里|在哪|支持|允许).{0,14}(?:上传|添加附件|选文件)|上传.{0,10}(?:格式|大小|上限|限制)|(?:pdf|jpe?g|png).{0,10}(?:能传|支持|上传)/i.test(text)
+  const planLookupPrompt = /(?:查看|查一下|看看|列出|今天|现在|目前).{0,10}(?:计划|打卡)/.test(text)
+  const outOfScopePrompt = (/\b(?:redis|sql|mysql|javascript|typescript|python|docker|kubernetes|git|vue|react|linux|http)\b|编译器|操作系统|数据库|排序算法|前端框架|股票|汇率|航班|铁路|足球|世界杯|电影|诗词|小说|象棋|围棋|数学题/i.test(text))
+    && !/健康|医学|医疗|报告|病史|患病|用药|血压|血糖|血脂|过敏|癌症|心理|疾病|睡眠|饮食|运动|体检/.test(text)
   const planCreatePrompt = !/(?:不用|无需|不要|别|不想|暂不|先不|不必|不需要|已有|现有|已确认|查看|查一下|列出)/.test(text)
     && !text.includes('用药')
     && /(?:运动|锻炼|活动|饮食|吃饭|作息|睡眠|生活|健康|走路|散步|跑步|健身)/.test(text)
@@ -1203,6 +1220,20 @@ function submitPrompt(question = input.value) {
     (hasBoundConfirmedPlan || /(?:这个|当前|刚才的|我的|已有|生效的|运动|锻炼|饮食|作息|睡眠|生活|健康|记录).{0,6}(?:计划|安排|任务|方案)/.test(text))
     && /(?:暂停|先停|休息几天|恢复|取消暂停|重新开始|终止|结束|停止|不再执行|改成|改为|调整|换成|修改|延长|缩短|增加|减少|取消提醒|不要提醒|(?:每周|一周)\s*(?:\d+|[一二两三四五六七])\s*(?:次|天|回)|(?:每次|单次|每天)\s*(?:\d+|[一二两三四五六七八九十]+)\s*分钟|\d{1,2}\s*[:：点时])/.test(text)
   )
+  const isPlanTurn = planCreatePrompt || planModifyPrompt || planCancelPrompt || planConfirmHint || planClarifyReply || planDisambigReply || activePlanLifecycle || planLookupPrompt
+  const focused = focusedReportIds()
+  const multiReportMismatch = !!(count && Math.min(count, 6) !== focused.length)
+  const pureOtherMetricLookup = /^(?:请|帮我|给我|麻烦)?(?:查|查一下|查看|查询|列出|看看)(?:我|本人)?(?:最近|近期|历史|上次|最新|所有|全部)?(?:的)?(?:血压|体重|心率|体温)(?:记录|趋势|是多少)?[？?。!！]?$/.test(text)
+  const reportFollowup = focused.length > 0 && !synthesisQuestion && !isFamilyHistoryStatement(text)
+    && !memoryTask && !uploadHelpPrompt && !isPlanTurn && !outOfScopePrompt && !multiReportMismatch && !pureOtherMetricLookup
+  const linked = reportFollowup ? focused : []
+  const ids = selected.length ? selected : linked
+  const eligible = ids.every(id => props.reports.some(report => report.id === id && report.ocr_status === 'done'))
+  if (mentionsOcrError(text)) return send(text, eligible ? ids : [])
+  if (!eligible) return send(text, [])
+  if (synthesisQuestion && !selected.length) {
+    return requestReportAnalysis(text, [], true, { includeHistory: true, includeHealthContext: true })
+  }
   if (planCancelPrompt || planConfirmHint || planDisambigReply || activePlanLifecycle) return send(text, [])
   if (planCreatePrompt || planModifyPrompt || planClarifyReply) {
     return requestReportAnalysis(text, [], true, { includeHistory: true, includeHealthContext: true })
@@ -1690,6 +1721,8 @@ function openUploadConsentSheet(notice = '') {
   const policy = aiPrivacy.value
   uploadConsentNotice.value = notice
   uploadConsentError.value = ''
+  uploadRememberChoice.value = !(policy?.mode === 'confirm_each' && policy.has_configured)
+  uploadConsentDetailsOpen.value = false
   if (!policy?.has_configured) {
     uploadConsentOcr.value = false
     uploadConsentAnalysis.value = false
@@ -2721,208 +2754,207 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
         </div>
       </form>
     </dialog>
-    <dialog ref="consentDialog" class="modal consent-dialog" aria-label="AI 资料使用授权" @cancel.prevent="finishAnalysis(null)">
+    <dialog ref="consentDialog" class="modal consent-dialog consent-lite-dialog" aria-label="AI 健康问答授权" @cancel.prevent="finishAnalysis(null)">
       <template v-if="pendingAnalysis">
-        <header class="consent-head">
-          <h2>{{ aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured ? '确认本次外发资料' : 'AI 资料使用授权' }}</h2>
-          <span class="consent-member-chip"><ShieldCheck :size="14" />{{ memberName }}</span>
+        <header class="consent-head consent-lite-head">
+          <div class="consent-lite-title">
+            <span class="consent-lite-shield"><ShieldCheck :size="18" aria-hidden="true" /></span>
+            <div>
+              <h2>{{ aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured ? '确认发送给小康 AI' : `开启「${memberName}」的 AI 健康问答` }}</h2>
+              <span class="consent-lite-sub">当前成员：{{ memberName }}</span>
+            </div>
+          </div>
+          <button type="button" class="icon-btn consent-lite-close" aria-label="关闭" @click="finishAnalysis(null)"><X :size="18" /></button>
         </header>
         <p v-if="consentScopeNotice" class="consent-notice-banner" role="alert">{{ consentScopeNotice }}</p>
-        <p v-else-if="!aiPrivacy?.has_configured" class="consent-first-note">
-          首次使用请主动选择允许外发的资料类别（默认全部关闭）。开启持续授权后，新会话与新增同类报告无需重复弹窗，随时可在聊天栏或「我的 → 隐私与 AI 授权」撤回。
+        <p v-else class="consent-lite-intro">
+          小康会结合医学资料为你解答健康问题。发送前会自动隐去姓名与出生日期。
         </p>
         <p v-if="consentDialogError" class="error" role="alert">{{ consentDialogError }}</p>
         <p v-if="!looksLikePastedReport(pendingAnalysis.question)" class="chat-consent-question">{{ pendingAnalysis.question }}</p>
-        <p class="consent-service-line">
-          <span>接收服务：<strong>{{ modelLabel }}</strong>（{{ outboundPreview?.destination || pendingAnalysis.destination }}）</span>
-          <small>用途：去标识化医学解读与健康咨询，自动剔除姓名与出生日期</small>
-        </p>
 
-        <div class="consent-scope-group" role="group" aria-label="选择允许外发的资料类别">
-          <label class="consent-check" :class="{ 'is-active': consentReportAnalysis, 'is-needed': pendingAnalysis.neededCategory === 'report_analysis' }">
-            <input type="checkbox" :checked="consentReportAnalysis" @change="onToggleChatConsentCategory('report_analysis', ($event.target as HTMLInputElement).checked)">
-            <div>
-              <strong>报告解读与健康问答 <span v-if="pendingAnalysis.neededCategory === 'report_analysis'" class="consent-need-tag">本次必选</span></strong>
-              <small>发送提问文本、同会话必要追问{{ pendingAnalysis.ids.length ? `及所选 ${pendingAnalysis.ids.length} 份报告的结构化指标` : '' }}。</small>
-            </div>
-          </label>
-          <template v-if="canIncludeHealthContext">
-            <label class="consent-check" :class="{ 'is-active': includeHistory, 'is-needed': pendingAnalysis.neededCategory === 'report_history' }">
-              <input type="checkbox" :checked="includeHistory" @change="onToggleChatConsentCategory('report_history', ($event.target as HTMLInputElement).checked)">
-              <div>
-                <strong>历史指标趋势 <span v-if="pendingAnalysis.neededCategory === 'report_history'" class="consent-need-tag">本次涉及</span></strong>
-                <small>附带该成员已核对受检者的相关历次测量与报告指标，用于趋势对照。</small>
-              </div>
-            </label>
-            <label class="consent-check" :class="{ 'is-active': includeHealthContext, 'is-needed': pendingAnalysis.neededCategory === 'health_context' }">
-              <input type="checkbox" :checked="includeHealthContext" @change="onToggleChatConsentCategory('health_context', ($event.target as HTMLInputElement).checked)">
-              <div>
-                <strong>健康档案背景 <span v-if="pendingAnalysis.neededCategory === 'health_context'" class="consent-need-tag">本次涉及</span></strong>
-                <small>附带已确认的病史、家族史、实际用药、过敏、医生目标与复查安排。</small>
-              </div>
-            </label>
-            <label class="consent-check" :class="{ 'is-active': includeLongTermMemory, 'is-needed': pendingAnalysis.neededCategory === 'long_term_memory' }">
-              <input type="checkbox" :checked="includeLongTermMemory" @change="onToggleChatConsentCategory('long_term_memory', ($event.target as HTMLInputElement).checked)">
-              <div>
-                <strong>长期记忆 <span v-if="pendingAnalysis.neededCategory === 'long_term_memory'" class="consent-need-tag">本次涉及</span></strong>
-                <small>附带该成员已确认的对话健康记忆，支持个体化问答。</small>
-              </div>
-            </label>
-          </template>
-          <p v-else-if="pendingAnalysis.ids.length" class="muted" style="margin:0;font-size:12px">
-            提示：核对报告原件受检者后，才可附加该成员的历史指标、健康档案与长期记忆。
-          </p>
-          <label v-if="!aiPrivacy?.has_configured && canWrite && visionOcrOptions.length" class="consent-check" :class="{ 'is-active': consentVisionOcr }">
-            <input type="checkbox" :checked="consentVisionOcr" @change="onToggleChatConsentCategory('vision_ocr', ($event.target as HTMLInputElement).checked)">
-            <div>
-              <strong>报告云端识别（推荐同时开启）</strong>
-              <small>后续上传体检报告图片或 PDF 时，直接由 {{ selectedUploadOcrLabel }}（{{ uploadOcrDestination }}）识别并解读。</small>
-            </div>
-          </label>
+        <div class="consent-lite-summary">
+          <div class="consent-lite-bullet">
+            <span class="consent-lite-check" aria-hidden="true">✓</span>
+            <span>发送本次提问{{ pendingAnalysis.ids.length ? `及所选 ${pendingAnalysis.ids.length} 份报告的结构化指标` : '与同会话必要追问' }}</span>
+          </div>
+          <div class="consent-lite-bullet">
+            <span class="consent-lite-check" aria-hidden="true">✓</span>
+            <span>为你生成结构化、有医学依据的健康参考</span>
+          </div>
         </div>
 
-        <div class="consent-summary-bar" role="region" aria-label="本次外发范围摘要">
-          <template v-if="outboundPreviewLoading && !outboundPreview">
-            <span role="status">正在核对本次将发送的资料范围…</span>
-          </template>
-          <template v-else-if="outboundPreview">
-            <strong>本次外发：</strong>
-            <span>{{ consentSummaryItems.join(' · ') }}</span>
-          </template>
-          <template v-else>
-            <span>仅发送本次提问，不额外扩大个人档案范围。</span>
-          </template>
+        <div class="consent-lite-drawer">
+          <button type="button" class="consent-lite-drawer-toggle" :aria-expanded="chatConsentDetailsOpen" @click="chatConsentDetailsOpen = !chatConsentDetailsOpen">
+            <div>
+              <strong>结合更多档案或查看服务详情</strong>
+              <small>{{ consentSummaryItems.join(' · ') }}</small>
+            </div>
+            <ChevronRight :size="16" class="consent-lite-caret" :class="{ open: chatConsentDetailsOpen }" aria-hidden="true" />
+          </button>
+
+          <div v-if="chatConsentDetailsOpen" class="consent-lite-drawer-body">
+            <template v-if="canIncludeHealthContext">
+              <label class="consent-lite-toggle-row" :class="{ 'is-needed': pendingAnalysis.neededCategory === 'report_history' }">
+                <div>
+                  <strong>参考历次体检趋势 <span v-if="pendingAnalysis.neededCategory === 'report_history'" class="consent-need-tag">本次涉及</span></strong>
+                  <small>附带已核对受检者的历次测量与报告指标</small>
+                </div>
+                <input type="checkbox" class="consent-ios-toggle" :checked="includeHistory" @change="onToggleChatConsentCategory('report_history', ($event.target as HTMLInputElement).checked)">
+              </label>
+              <label class="consent-lite-toggle-row" :class="{ 'is-needed': pendingAnalysis.neededCategory === 'health_context' }">
+                <div>
+                  <strong>参考病史、家族史与用药 <span v-if="pendingAnalysis.neededCategory === 'health_context'" class="consent-need-tag">本次涉及</span></strong>
+                  <small>附带已确认的健康档案、医生目标与复查安排</small>
+                </div>
+                <input type="checkbox" class="consent-ios-toggle" :checked="includeHealthContext" @change="onToggleChatConsentCategory('health_context', ($event.target as HTMLInputElement).checked)">
+              </label>
+              <label class="consent-lite-toggle-row" :class="{ 'is-needed': pendingAnalysis.neededCategory === 'long_term_memory' }">
+                <div>
+                  <strong>参考历史健康记忆 <span v-if="pendingAnalysis.neededCategory === 'long_term_memory'" class="consent-need-tag">本次涉及</span></strong>
+                  <small>附带该成员已确认的对话健康记忆</small>
+                </div>
+                <input type="checkbox" class="consent-ios-toggle" :checked="includeLongTermMemory" @change="onToggleChatConsentCategory('long_term_memory', ($event.target as HTMLInputElement).checked)">
+              </label>
+            </template>
+            <p v-else-if="pendingAnalysis.ids.length" class="muted" style="margin:0;font-size:12px">
+              提示：核对报告原件受检者后，才可附加该成员的历史指标、健康档案与长期记忆。
+            </p>
+            <label v-if="!aiPrivacy?.has_configured && canWrite && visionOcrOptions.length" class="consent-lite-toggle-row">
+              <div>
+                <strong>同时开启报告云端识别</strong>
+                <small>后续上传体检报告图片或 PDF 时自动识别并解读</small>
+              </div>
+              <input type="checkbox" class="consent-ios-toggle" :checked="consentVisionOcr" @change="onToggleChatConsentCategory('vision_ocr', ($event.target as HTMLInputElement).checked)">
+            </label>
+            <div class="consent-lite-tech">
+              <div>AI 服务提供方：<strong>{{ modelLabel }}</strong></div>
+              <div class="consent-lite-url">{{ outboundPreview?.destination || pendingAnalysis.destination }}</div>
+              <div v-if="outboundPreview?.scope_digest" class="consent-lite-url">范围校验摘要：{{ outboundPreview.scope_digest }}</div>
+              <div v-if="outboundPreviewLoading && !outboundPreview" role="status">正在核对本次将发送的资料范围…</div>
+              <ul v-else-if="outboundPreview" class="outbound-preview-list" style="margin-top:6px">
+                <li v-if="outboundPreview.followup_questions.length">同会话追问：最近 {{ outboundPreview.followup_questions.length }} 条</li>
+                <li v-if="outboundPreview.reports.length">所选报告（{{ outboundPreview.reports.length }}）：{{ outboundPreview.reports.map(row => `${row.name}${row.report_date ? '（' + row.report_date + '）' : ''}`).join('、') }}</li>
+                <li v-if="outboundPreview.structured_facts.length">健康事实（{{ outboundPreview.structured_facts.length }}）：{{ outboundPreview.structured_facts.map(f => f.name).join('、') }}</li>
+                <li v-if="outboundPreview.text_memories.length">健康记忆（{{ outboundPreview.text_memories.length }} 条）</li>
+                <li v-if="outboundPreview.historical_measurements.length">历史测量指标（{{ outboundPreview.historical_measurements.length }} 条）</li>
+              </ul>
+            </div>
+          </div>
         </div>
-        <details class="auth-details">
-          <summary>查看实际外发明细与校验摘要（scope_digest）</summary>
-          <p style="overflow-wrap:anywhere">接收服务：{{ outboundPreview?.destination || pendingAnalysis.destination }}</p>
-          <p v-if="outboundPreview?.scope_digest" class="consent-digest">范围校验摘要（scope_digest）：{{ outboundPreview.scope_digest }}</p>
-          <div v-if="outboundPreview" class="chat-outbound-preview" role="region" aria-label="实际发送资料范围预览">
-            <strong>实际发送资料明细</strong>
-            <ul class="outbound-preview-list">
-              <li v-if="outboundPreview.followup_questions.length">对话追问上下文：最近 {{ outboundPreview.followup_questions.length }} 条同会话问题</li>
-              <li v-if="outboundPreview.reports.length">所选报告结构化结果（{{ outboundPreview.reports.length }}）：{{ outboundPreview.reports.map(row => `${row.name}${row.report_date ? '（' + row.report_date + '）' : ''}`).join('、') }}</li>
-              <li v-if="outboundPreview.structured_facts.length">健康事实（{{ outboundPreview.structured_facts.length }}）：
-                <ul>
-                  <li v-for="fact in outboundPreview.structured_facts" :key="fact.id">
-                    {{ fact.subject }} · {{ fact.name }} · {{ factSourceLabels[fact.source_kind] || '档案填报' }}<span v-if="fact.clinical_review !== 'verified'"> · 未经临床核验</span>
-                  </li>
-                </ul>
-              </li>
-              <li v-if="outboundPreview.text_memories.length">文本健康记忆（{{ outboundPreview.text_memories.length }}）：
-                <ul>
-                  <li v-for="memory in outboundPreview.text_memories" :key="memory.id">{{ memory.category_label }} · {{ memory.content }}</li>
-                </ul>
-              </li>
-              <li v-if="outboundPreview.historical_measurements.length">历史测量指标（{{ outboundPreview.historical_measurements.length }}）：
-                <ul>
-                  <li v-for="row in outboundPreview.historical_measurements" :key="row.record_id">{{ row.date }} · {{ row.name }} {{ row.value }} {{ row.unit }}（{{ row.condition }}）</li>
-                </ul>
-              </li>
-              <li v-if="outboundPreview.other_personal_background.length">其他个人背景（{{ outboundPreview.other_personal_background.length }}）：
-                <ul>
-                  <li v-for="(bg, idx) in outboundPreview.other_personal_background" :key="idx">{{ bg.label }} · {{ bg.summary }}</li>
-                </ul>
-              </li>
-              <li v-if="!outboundPreview.reports.length && !outboundPreview.structured_facts.length && !outboundPreview.text_memories.length && !outboundPreview.historical_measurements.length && !outboundPreview.other_personal_background.length">
-                附加个人档案：本次不附带健康事实、文本记忆、历史报告或其他个人背景
-              </li>
-            </ul>
+
+        <label class="consent-lite-remember">
+          <input v-model="chatRememberChoice" type="checkbox">
+          <div>
+            <strong>以后给「{{ memberName }}」提问不再重复询问</strong>
+            <small>随时可在右上角「🛡️」或「我的 → 隐私与 AI 授权」关闭</small>
           </div>
-        </details>
-        <div class="consent-stacked-actions">
-          <button
-            v-if="aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured"
-            type="button"
-            class="primary"
-            :disabled="privacySaving"
-            @click="confirmConsentOnce"
-          >确认本次发送</button>
-          <button
-            type="button"
-            :class="aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured ? 'secondary' : 'primary'"
-            :disabled="privacySaving"
-            @click="confirmStandingAndSend"
-          >{{ privacySaving ? '正在保存…' : '开启所选持续授权并发送' }}</button>
-          <div class="consent-sub-actions">
-            <button
-              v-if="!(aiPrivacy?.mode === 'confirm_each' && aiPrivacy.has_configured)"
-              type="button"
-              class="secondary"
-              :disabled="privacySaving"
-              @click="confirmConsentOnce"
-            >仅本次发送</button>
-            <button type="button" class="secondary" :disabled="privacySaving" @click="finishAnalysis({})">仅本地处理</button>
-            <button type="button" class="secondary" :disabled="privacySaving" @click="finishAnalysis(null)">取消</button>
-          </div>
+        </label>
+
+        <div class="consent-stacked-actions consent-lite-actions">
+          <button type="button" class="primary" :disabled="privacySaving" @click="confirmChatPrimary">
+            {{ privacySaving ? '正在保存…' : '同意并发送' }}
+          </button>
+          <button type="button" class="consent-lite-secondary-link" :disabled="privacySaving" @click="finishAnalysis({})">
+            暂不使用 AI，仅查本地档案
+          </button>
         </div>
       </template>
     </dialog>
 
-    <dialog ref="uploadConsentDialog" class="modal consent-dialog" aria-label="报告识别与解读授权" @cancel.prevent="closeUploadConsent">
-      <header class="consent-head">
-        <h2>报告识别与解读授权</h2>
-        <span class="consent-member-chip"><ShieldCheck :size="14" />{{ memberName }}</span>
+    <dialog ref="uploadConsentDialog" class="modal consent-dialog consent-lite-dialog" aria-label="报告识别与解读确认" @cancel.prevent="closeUploadConsent">
+      <header class="consent-head consent-lite-head">
+        <div class="consent-lite-title">
+          <span class="consent-lite-shield"><ShieldCheck :size="18" aria-hidden="true" /></span>
+          <div>
+            <h2>让小康帮「{{ memberName }}」看懂这份报告</h2>
+            <span class="consent-lite-sub">自动隐去姓名与出生日期</span>
+          </div>
+        </div>
+        <button type="button" class="icon-btn consent-lite-close" aria-label="关闭" @click="closeUploadConsent"><X :size="18" /></button>
       </header>
       <p v-if="uploadConsentNotice" class="consent-notice-banner" role="alert">{{ uploadConsentNotice }}</p>
-      <p v-else class="consent-first-note">
-        请选择报告上传后的处理与授权范围（默认不开启）。开启持续授权后，上传报告并发送将直接完成识别与医学解读，无需重复确认。
+      <p v-else class="consent-lite-intro">
+        小康会先读取化验单上的项目与数值，再为你生成通俗的健康解读。识别结果需你核对后才会写入正式档案。
       </p>
       <p v-if="uploadConsentError" class="error" role="alert">{{ uploadConsentError }}</p>
-      <div class="consent-scope-group" role="group" aria-label="报告处理授权类别">
-        <label v-if="visionOcrOptions.length" class="consent-check" :class="{ 'is-active': uploadConsentOcr }">
-          <input type="checkbox" :checked="uploadConsentOcr" @change="onToggleUploadConsent('vision_ocr', ($event.target as HTMLInputElement).checked)">
-          <div>
-            <strong>报告云端识别</strong>
-            <small>发送报告页面图片至 {{ selectedUploadOcrLabel }}（{{ uploadOcrDestination }}）提取日期与指标候选；未经人工核对不会写入正式档案。</small>
-          </div>
-        </label>
-        <label v-if="visionOcrOptions.length > 1 && uploadConsentOcr" class="privacy-subselect" style="margin:0 4px">
-          选择云端识别服务
-          <select v-model="uploadOcrDestination" :disabled="privacySaving">
-            <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}（{{ opt.destination }}）</option>
-          </select>
-        </label>
-        <label v-if="modelDestination" class="consent-check" :class="{ 'is-active': uploadConsentAnalysis }">
-          <input type="checkbox" :checked="uploadConsentAnalysis" @change="onToggleUploadConsent('report_analysis', ($event.target as HTMLInputElement).checked)">
-          <div>
-            <strong>报告解读与健康问答</strong>
-            <small>识别完成后自动将去标识化指标与提问发送至 {{ modelLabel }}（{{ modelDestination }}）生成医学解读。</small>
-          </div>
-        </label>
-        <template v-if="modelDestination && uploadConsentAnalysis">
-          <label class="consent-check" :class="{ 'is-active': uploadConsentHistory }">
-            <input type="checkbox" :checked="uploadConsentHistory" @change="onToggleUploadConsent('report_history', ($event.target as HTMLInputElement).checked)">
-            <div>
-              <strong>历史指标趋势（选填）</strong>
-              <small>首次上传自动解读仅看本单；在对话内核对受检者入档后，将按此授权自动结合历次指标分析趋势。</small>
-            </div>
-          </label>
-          <label class="consent-check" :class="{ 'is-active': uploadConsentHealthContext }">
-            <input type="checkbox" :checked="uploadConsentHealthContext" @change="onToggleUploadConsent('health_context', ($event.target as HTMLInputElement).checked)">
-            <div>
-              <strong>健康档案背景（选填）</strong>
-              <small>核对受检者入档后，自动结合已确认的病史、家族史、实际用药与过敏记录解读。</small>
-            </div>
-          </label>
-          <label class="consent-check" :class="{ 'is-active': uploadConsentMemory }">
-            <input type="checkbox" :checked="uploadConsentMemory" @change="onToggleUploadConsent('long_term_memory', ($event.target as HTMLInputElement).checked)">
-            <div>
-              <strong>长期记忆（选填）</strong>
-              <small>核对受检者入档后，自动结合该成员已确认的对话健康记忆回答。</small>
-            </div>
-          </label>
-        </template>
-      </div>
-      <div class="consent-stacked-actions">
-        <button type="button" class="primary" :disabled="privacySaving" @click="confirmUploadStandingAndSend">
-          {{ privacySaving ? '正在保存…' : '开启所选持续授权并直接识别解读' }}
-        </button>
-        <div class="consent-sub-actions">
-          <button type="button" class="secondary" :disabled="privacySaving" @click="confirmUploadOnceAndSend">仅本次识别解读</button>
-          <button type="button" class="secondary" :disabled="privacySaving" @click="confirmUploadLocalOnly">仅本地归档原件</button>
-          <button type="button" class="secondary" :disabled="privacySaving" @click="closeUploadConsent">取消</button>
+
+      <div class="consent-lite-summary">
+        <div v-if="visionOcrOptions.length" class="consent-lite-bullet">
+          <span class="consent-lite-check" aria-hidden="true">✓</span>
+          <span>识别报告图片中的检验项目与数值</span>
         </div>
+        <div v-if="modelDestination" class="consent-lite-bullet">
+          <span class="consent-lite-check" aria-hidden="true">✓</span>
+          <span>结合指标生成通俗解读与就医参考</span>
+        </div>
+      </div>
+
+      <div class="consent-lite-drawer">
+        <button type="button" class="consent-lite-drawer-toggle" :aria-expanded="uploadConsentDetailsOpen" @click="uploadConsentDetailsOpen = !uploadConsentDetailsOpen">
+          <div>
+            <strong>结合更多档案或查看服务详情</strong>
+            <small>
+              {{ [uploadConsentHistory ? '历次趋势' : '', uploadConsentHealthContext ? '病史用药' : '', uploadConsentMemory ? '健康记忆' : ''].filter(Boolean).length
+                ? '已额外开启：' + [uploadConsentHistory ? '历次趋势' : '', uploadConsentHealthContext ? '病史用药' : '', uploadConsentMemory ? '健康记忆' : ''].filter(Boolean).join('、')
+                : `历史趋势 · 病史用药 · 健康记忆 · ${selectedUploadOcrLabel || modelLabel}` }}
+            </small>
+          </div>
+          <ChevronRight :size="16" class="consent-lite-caret" :class="{ open: uploadConsentDetailsOpen }" aria-hidden="true" />
+        </button>
+
+        <div v-if="uploadConsentDetailsOpen" class="consent-lite-drawer-body">
+          <label v-if="visionOcrOptions.length > 1" class="privacy-subselect" style="margin:0 0 6px">
+            云端识别服务
+            <select v-model="uploadOcrDestination" :disabled="privacySaving">
+              <option v-for="opt in visionOcrOptions" :key="opt.destination" :value="opt.destination">{{ opt.label }}</option>
+            </select>
+          </label>
+          <template v-if="modelDestination">
+            <label class="consent-lite-toggle-row">
+              <div>
+                <strong>参考历次体检趋势</strong>
+                <small>核对受检者入档后，结合以往指标分析变化</small>
+              </div>
+              <input type="checkbox" class="consent-ios-toggle" :checked="uploadConsentHistory" @change="onToggleUploadConsent('report_history', ($event.target as HTMLInputElement).checked)">
+            </label>
+            <label class="consent-lite-toggle-row">
+              <div>
+                <strong>参考病史、家族史与用药</strong>
+                <small>核对受检者入档后，结合已确认健康档案解读</small>
+              </div>
+              <input type="checkbox" class="consent-ios-toggle" :checked="uploadConsentHealthContext" @change="onToggleUploadConsent('health_context', ($event.target as HTMLInputElement).checked)">
+            </label>
+            <label class="consent-lite-toggle-row">
+              <div>
+                <strong>参考历史健康记忆</strong>
+                <small>核对受检者入档后，结合已确认对话健康记忆</small>
+              </div>
+              <input type="checkbox" class="consent-ios-toggle" :checked="uploadConsentMemory" @change="onToggleUploadConsent('long_term_memory', ($event.target as HTMLInputElement).checked)">
+            </label>
+          </template>
+          <div class="consent-lite-tech">
+            <div>识别与解读服务：<strong>{{ selectedUploadOcrLabel || modelLabel }}</strong></div>
+            <div v-if="uploadOcrDestination || modelDestination" class="consent-lite-url">{{ uploadOcrDestination || modelDestination }}</div>
+          </div>
+        </div>
+      </div>
+
+      <label class="consent-lite-remember">
+        <input v-model="uploadRememberChoice" type="checkbox">
+        <div>
+          <strong>以后给「{{ memberName }}」传报告不再重复询问</strong>
+          <small>随时可在右上角「🛡️」或「我的 → 隐私与 AI 授权」关闭</small>
+        </div>
+      </label>
+
+      <div class="consent-stacked-actions consent-lite-actions">
+        <button type="button" class="primary" :disabled="privacySaving" @click="confirmUploadPrimary">
+          {{ privacySaving ? '正在保存…' : '同意并开始解读' }}
+        </button>
+        <button type="button" class="consent-lite-secondary-link" :disabled="privacySaving" @click="confirmUploadLocalOnly">
+          暂不解读，仅保存报告原件
+        </button>
       </div>
     </dialog>
 

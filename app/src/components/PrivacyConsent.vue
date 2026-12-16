@@ -122,17 +122,11 @@ function categoryServiceLabel(key: AIPrivacyCategoryKey): string {
   if (!policy.value) return ''
   if (key === 'vision_ocr') {
     if (!props.canWrite) return '当前账号无此成员档案维护权限，不可开启云端识别'
-    const opts = policy.value.services.vision_ocr_options
-    if (!opts.length) return '当前未配置云端图像识别服务'
-    const found = opts.find(o => o.destination === ocrDestination.value) || opts[0]!
-    return `接收服务：${found.label}（${found.destination}）`
+    if (!policy.value.services.vision_ocr_options.length) return '当前未配置云端图像识别服务'
+    return ''
   }
   if (!policy.value.services.model_configured) return '当前未配置 AI 解读服务'
-  const base = `接收服务：${policy.value.services.model_name ? policy.value.services.model_name + ' · ' : ''}${policy.value.services.model_destination}`
-  if (key === 'long_term_memory' && policy.value.memory_extraction?.owner && policy.value.memory_extraction.configured && policy.value.memory_extraction.self_profile) {
-    return `${base}；对话记忆提取服务：${policy.value.memory_extraction.destination}`
-  }
-  return base
+  return ''
 }
 
 async function saveSettings() {
@@ -267,13 +261,13 @@ async function revokeAll() {
               </label>
             </div>
             <p class="privacy-purpose">{{ item.purpose }}</p>
-            <small class="privacy-service">{{ categoryServiceLabel(item.key) }}</small>
+            <small v-if="categoryServiceLabel(item.key)" class="privacy-service">{{ categoryServiceLabel(item.key) }}</small>
 
             <label v-if="item.key === 'vision_ocr' && policy.services.vision_ocr_options.length > 1 && checks.vision_ocr && mode !== 'local_only'" class="privacy-subselect">
               识别服务选择
               <select v-model="ocrDestination" :disabled="saving || revoking">
                 <option v-for="opt in policy.services.vision_ocr_options" :key="opt.destination" :value="opt.destination">
-                  {{ opt.label }}（{{ opt.destination }}）
+                  {{ opt.label }}
                 </option>
               </select>
             </label>

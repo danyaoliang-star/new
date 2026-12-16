@@ -83,7 +83,7 @@ _QUESTION_INTENTS = {
     'comparison': (r'变化|趋势|对比|上次|历次|历史|compar|trend', '复查 指标变化 检测条件', 'follow-up monitoring change'),
     'cause': (r'为什么|原因|影响因素|caus|why', '异常 原因 影响因素', 'causes determinants abnormal'),
     'measurement': (r'单位|换算|参考范围|检测方法|unit|assay', '检测 单位 参考范围', 'measurement units reference interval'),
-    'management': (r'怎么办|改善|处理|下一步|复查|目标|用药|预防|治疗|manage|treat|target', '风险评估 管理 复查', 'risk assessment management follow-up'),
+    'management': (r'怎么办|改善|处理|下一步|复查|目标|用药|预防|治疗|控制|建议|饮食|运动|生活|调理|怎么降|注意|不去医院|不想去医院|manage|treat|target', '风险评估 管理 复查 生活方式 饮食 运动', 'risk assessment management follow-up lifestyle'),
     'definition': (r'是什么|什么意思|何谓|定义|what is', '定义 含义 检测', 'definition interpretation measurement'),
 }
 _DEFAULT_FOCUS = ('异常 风险评估 临床意义', 'abnormal clinical significance risk assessment')
@@ -502,8 +502,15 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
     kb._retrieval_mode.set(mode)
 
     features = {chunk.id: _evidence_features(chunk, plan, terms, topics) for chunk, _ in eligible}
+    lifestyle_ids = {
+        chunk.id for chunk, _ in eligible
+        if plan.intent == 'management' and features[chunk.id][2] and features[chunk.id][4]
+        and (chunk.topic == 'management' or chunk.category == 'diet')
+        and ('生活方式' in (chunk.section or '') or '生活方式' in (chunk.title or ''))
+    }
     lexical = sorted((chunk.id for chunk, _ in eligible if features[chunk.id][0] or
-                      features[chunk.id][1] or (features[chunk.id][2] and features[chunk.id][3])),
+                      features[chunk.id][1] or (features[chunk.id][2] and features[chunk.id][3])
+                      or chunk.id in lifestyle_ids),
                      key=lambda identifier: (-len(features[identifier][0]), -len(features[identifier][1]),
                                              -int(features[identifier][4]), lexical_native.get(identifier, 999), identifier))
     lexical_ranks = {identifier: rank for rank, identifier in enumerate(lexical, 1)}
@@ -518,7 +525,12 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
         passage = kb.normalize(chunk.original_text or chunk.summary)
         section = kb.normalize((chunk.chapter_path or chunk.section).split(' / ')[-1])
         is_references = bool(re.match(r'^(?:\[?\d+\]?\s+)?[A-Z][\w-]+\s+[A-Z]\.', (chunk.original_text or '').strip()))
-        score = (0.51 if markers else 0.28 if topic_body and topic_heading else 0.0)
+        is_lifestyle_mgmt = bool(
+            plan.intent == 'management' and topic_body and clinical
+            and (chunk.topic == 'management' or chunk.category == 'diet')
+            and ('生活方式' in section or '生活方式' in (chunk.title or ''))
+        )
+        score = (0.51 if markers else 0.48 if is_lifestyle_mgmt else 0.28 if topic_body and topic_heading else 0.0)
         score += 0.11 if markers & heading else 0.0
         score += 0.10 if topic_body else 0.0
         score += 0.08 if topic_heading else 0.0
@@ -536,9 +548,9 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             score -= 0.15
         # Passage relevance is an absolute gate; reciprocal ranks only break
         # ties and cannot rescue a weakly related vector or keyword match.
-        passed = bool((markers or (topic_body and topic_heading and clinical)) and score >= threshold and not is_references)
+        passed = bool((markers or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) and score >= threshold and not is_references)
         reason = ('bibliography' if is_references else
-                  'no_direct_support' if not (markers or (topic_body and topic_heading and clinical)) else
+                  'no_direct_support' if not (markers or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) else
                   'below_threshold' if not passed else 'eligible')
         purposes = [kind for kind, pattern in _EVIDENCE_TYPES.items() if re.search(pattern, section + '\n' + passage)]
         fused = sum(1 / (60 + ranks[identifier]) for ranks in (lexical_ranks, lexical_native, vector_ranks)
@@ -612,6 +624,22 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             if entry not in audit['recall']:
                 audit['recall'].append(entry)
             audit['risk_candidate'] = item['id']
+    if plan.intent == 'management' and len(found) < 5:
+        lifestyle_row = next(
+            (row for row in approved
+             if (row[3].category == 'diet' or '生活方式' in (row[3].title or '') or '生活方式' in (row[3].section or ''))
+             and not any(item['id'] == row[0]['id'] for item in found)),
+            None,
+        )
+        if lifestyle_row:
+            entry, _, _, chunk, document = lifestyle_row
+            item = kb.source(chunk, document)
+            item.update(retrieval_mode=mode, matched_indicators=entry['matches'], evidence_types=entry['evidence_types'])
+            entry['reason'] = 'selected'
+            found.append(item)
+            covered.update(entry['matches'])
+            if entry not in audit['recall']:
+                audit['recall'].append(entry)
     abnormal = {code for finding in findings for code in finding.get('abnormal_codes', ())}
     expand_referenced_tables(db, found, rows, plan, question, profile, facts, abnormal)
     audit['selected'] = [item['id'] for item in found]

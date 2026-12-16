@@ -4097,7 +4097,7 @@ def run_report_analysis(db, account, member, reports, prepared, *, destination, 
             if len(reports) > 1 and not prepared.subject_verified:
                 return pipeline.Result(local_report_findings(db, reports, confirmed_only=confirmed_only), 'archive',
                                        report_sources=identifiers, report_versions=snapshot)
-            if not prepared.subject_verified:
+            if not prepared.subject_verified and not reports:
                 history = ()
             knowledge_debug.record(prepared.trace, 'model_request', reports=len(reports),
                                    sources=len(prepared.sources), streaming=stream_sender is not None)
@@ -5261,6 +5261,24 @@ def conversation_has_interpreted_reports(db, account_id, member_id, conversation
     ))
 
 
+_CONTINUATION_HINT = re.compile(
+    r'这|那|上面|刚才|刚刚|前面|还要|还需要|为什么|为何|怎么会|怎么改善|怎么控制|怎么降|怎么调|怎么办|'
+    r'像我(?:这样|这种)|对我(?:来说|而言)|(?:以后|将来|平时).{0,6}(?:容易|会不会)|第[一二三四五六七八九十\d]+项|'
+    r'分析|解读|建议|控制|注意|饮食|运动|吃药|用药|复查|医院|就医|严重|正常|担心|体检|化验|先帮我|不想去'
+)
+_CONVERSATION_REPORT_FOLLOWUP = re.compile(
+    r'报告|体检|化验|参考范围|参考区间|为什么|为何|怎么会|什么原因|什么意思|值得关注|还有哪些|'
+    r'分析|解读|建议|控制|改善|注意|饮食|运动|吃药|用药|复查|医院|就医|严重|正常|担心|怎么办|怎么降|怎么调|刚才|刚刚|前面|先帮我|不想去'
+)
+
+
+def is_conversation_continuation(question, conversation, *, memory_request, upload_help, pasted_report):
+    return bool(conversation and not memory_request and not upload_help and not pasted_report and (
+        _CONTINUATION_HINT.search(question)
+        or memory_foundation.is_open_personal_health_consultation(question)
+    ))
+
+
 def resolve_conversation_report_context(db, account, member_id, conversation, question, *, explicit_ids,
                                         followup_intent, upload_help, pasted_report, memory_request,
                                         knowledge_only, synthesis_request, report_requested, expected_count,
@@ -5291,9 +5309,9 @@ def resolve_conversation_report_context(db, account, member_id, conversation, qu
             conversation_bound_report = bool(report_context)
     elif not upload_help and not pasted_report and not memory_request and not knowledge_only and not synthesis_request and not (expected_count and expected_count > 1) and (
             report_requested or re.search(r'刚上传|(?:上次|最近|最新)(?:的|一次|一份|那份|那次)*[的]?(?:报告|体检|检查|化验)', question)
-            or conversation and (
+            or conversation and not re.search(r'计划|打卡', question) and (
                 re.match(r'这(?:份|项|行|个)|那(?:份|项|行|个)|上面|第[一二三四五六七八九十\d]+项|还要|还需要', question)
-                or re.search(r'报告|参考范围|参考区间|为什么|为何|怎么会|什么原因|什么意思|值得关注|还有哪些', question)
+                or _CONVERSATION_REPORT_FOLLOWUP.search(question)
             )):
         report_query = select(Report, ReportArchive).join(ReportArchive).where(
             Report.member_id == member_id, ReportArchive.ocr_status == "done", ~Report.id.in_(select(ReportTrash.report_id))
@@ -5868,13 +5886,9 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     upload_help = not explicit_ids and not memory_request and report_upload_help_intent(question)
     pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
     followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
-    continuation = bool(conversation and not memory_request and not upload_help and not pasted_report and (
-        re.search(
-            r'这|那|上面|刚才|还要|还需要|为什么会|怎么改善|像我(?:这样|这种)|对我(?:来说|而言)|(?:以后|将来|平时).{0,6}(?:容易|会不会)|第[一二三四五六七八九十\d]+项',
-            question)
-        or memory_foundation.is_open_personal_health_consultation(question)
-    ))
-    previous = assistant_history(db, account.id, member_id, limit=4, conversation_id=conversation.id) if continuation else []
+    continuation = is_conversation_continuation(
+        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report)
+    previous = assistant_history(db, account.id, member_id, limit=6, conversation_id=conversation.id) if continuation else []
     superseded_sources = superseded_memory_messages(db, member_id, {row.id for row in previous if row.role == 'user'},
                                                    include_candidates=True)
     previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
@@ -6096,8 +6110,18 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
             and (not key or not model or body.model_destination != base_url)):
         raise HTTPException(409, '模型服务配置已变化，请重新核对发送对象')
     if body.model_destination:
-        history = [{'role': 'user', 'content': redact_text(previous_question, identity_values)}
-                   for previous_question in previous_questions]
+        scoped_previous = previous_user_messages
+        if report_context and prepared and not prepared.subject_verified:
+            report_floor = (db.scalar(
+                select(func.min(MessageReport.message_id)).join(
+                    ConversationMessage, ConversationMessage.message_id == MessageReport.message_id
+                ).where(ConversationMessage.conversation_id == conversation.id,
+                        MessageReport.report_id.in_(report_ids))
+            ) if conversation and report_ids else None)
+            scoped_previous = [row for row in previous_user_messages
+                               if report_floor is not None and row.id >= report_floor]
+        history = [{'role': 'user', 'content': redact_text(row.content[:400], identity_values)}
+                   for row in scoped_previous]
     background_dependencies = {}
     if history:
         background_dependencies['previous_user_messages'] = [row.id for row in previous_user_messages]
@@ -7303,13 +7327,9 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
     upload_help = not explicit_ids and not memory_request and report_upload_help_intent(question)
     pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
     followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
-    continuation = bool(conversation and not memory_request and not upload_help and not pasted_report and (
-        re.search(
-            r'这|那|上面|刚才|还要|还需要|为什么会|怎么改善|像我(?:这样|这种)|对我(?:来说|而言)|(?:以后|将来|平时).{0,6}(?:容易|会不会)|第[一二三四五六七八九十\d]+项',
-            question)
-        or memory_foundation.is_open_personal_health_consultation(question)
-    ))
-    previous = assistant_history(db, account.id, member.id, limit=4, conversation_id=conversation.id) if continuation else []
+    continuation = is_conversation_continuation(
+        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report)
+    previous = assistant_history(db, account.id, member.id, limit=6, conversation_id=conversation.id) if continuation else []
     superseded_sources = superseded_memory_messages(db, member.id, {row.id for row in previous if row.role == 'user'},
                                                    include_candidates=True)
     previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources

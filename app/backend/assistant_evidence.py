@@ -577,7 +577,10 @@ def retain_checked_fragments(text, issue, *, rejected_quotes=()):
         if previous_kept:
             surviving.append(fragment)
         previous = claim
-    return ''.join(surviving).strip()
+    result = ''.join(surviving).strip()
+    if result:
+        result = re.sub(r'[；;，,]+$', '。', result)
+    return result
 
 
 def reviewed_fragments(blocks, rejected, issue, *, independent=None):

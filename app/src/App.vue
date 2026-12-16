@@ -26,6 +26,7 @@ import HealthTimeline from './components/HealthTimeline.vue'
 import MetricDetail from './components/MetricDetail.vue'
 import MarkdownMessage from './components/MarkdownMessage.vue'
 import { reportTitle } from './report-labels'
+import type { AIPrivacyPolicy } from './ai-privacy'
 import { clinicalDay, defaultMetrics, emptyTrends, metricName, observationTime, plannedOn, type Care, type Catalog, type MeasurementSnapshot, type Observation, type Plan, type SavedAnalysis } from './health-overview'
 
 type Member = { id: number; name: string; relation: string; birthday: string; note: string; scopes: string[]; access_revision?: string | null }
@@ -461,23 +462,56 @@ function showLoginError(cause: unknown) {
 function requestLoginChallenge(): Promise<{ id: string; image: string }> {
   return sessionRequest('/login-challenges', { method: 'POST' })
 }
-async function login(credentials: { username: string; password: string; captcha_id: string; captcha_code: string }) {
+async function applyInitialLoginConsent(roster: Member[]) {
+  const readable = roster.filter(item => item.scopes.includes('read'))
+  await Promise.all(readable.map(async item => {
+    try {
+      const policy: AIPrivacyPolicy = await api(`/members/${item.id}/ai-privacy`)
+      if (policy.has_configured) return
+      const modelDest = policy.services?.model_destination || ''
+      const ocrDest = policy.can_write ? (policy.services?.vision_ocr_options?.[0]?.destination || '') : ''
+      if (!modelDest && !ocrDest) return
+      await api(`/members/${item.id}/ai-privacy`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          mode: 'standing',
+          revision: policy.revision ?? 0,
+          categories: {
+            vision_ocr: !!ocrDest,
+            report_analysis: !!modelDest,
+            report_history: !!modelDest,
+            health_context: !!modelDest,
+            long_term_memory: !!modelDest,
+          },
+          model_destination: modelDest,
+          ocr_destination: ocrDest,
+          authorize_existing_memories: !!modelDest,
+        }),
+      })
+    } catch {
+      /* Keep login resilient if a member lacks consent scope or model config. */
+    }
+  }))
+}
+async function login(credentials: { username: string; password: string; captcha_id: string; captcha_code: string; ai_consent_agreed?: boolean }) {
   if (checkingSession.value || signingIn.value) return
   clearLoginError()
   signingIn.value = true
   try {
-    user.value = await sessionRequest('/sessions', { method: 'POST', body: JSON.stringify(credentials) })
+    const { username, password, captcha_id, captcha_code } = credentials
+    user.value = await sessionRequest('/sessions', { method: 'POST', body: JSON.stringify({ username, password, captcha_id, captcha_code }) })
   } catch (cause) {
     showLoginError(cause)
     return
   } finally {
     signingIn.value = false
   }
-  await action(initialize)
+  await action(() => initialize(!!credentials.ai_consent_agreed))
 }
-async function initialize() {
+async function initialize(applyLoginConsent = false) {
   catalog.value = await api('/catalog')
   members.value = await api('/members')
+  if (applyLoginConsent) await applyInitialLoginConsent(members.value)
   const first = members.value[0]
   if (first) {
     memberId.value = first.id

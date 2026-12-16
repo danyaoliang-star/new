@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { CircleAlert, Eye, EyeOff, HeartPulse, LoaderCircle, RefreshCw, Settings } from 'lucide-vue-next'
+import { Check, CircleAlert, Eye, EyeOff, HeartPulse, LoaderCircle, RefreshCw, Settings, ShieldCheck, X } from 'lucide-vue-next'
 
 type Challenge = { id: string; image: string }
 
@@ -12,7 +12,7 @@ const props = defineProps<{
   requestChallenge: () => Promise<Challenge>
 }>()
 const emit = defineEmits<{
-  submit: [credentials: { username: string; password: string; captcha_id: string; captcha_code: string }]
+  submit: [credentials: { username: string; password: string; captcha_id: string; captcha_code: string; ai_consent_agreed: boolean }]
   edit: []
   serverSettings: []
 }>()
@@ -25,8 +25,38 @@ const captcha = ref<Challenge>()
 const captchaCode = ref('')
 const captchaLoading = ref(false)
 const captchaError = ref('')
+const agreed = ref(false)
+const agreePromptOpen = ref(false)
+const readingDoc = ref<'terms' | 'privacy' | 'ai' | null>(null)
 const rejectedCredentials = computed(() => props.error?.field === 'credentials')
 const rejectedCaptcha = computed(() => props.error?.field === 'captcha')
+
+const agreementDocs: Record<'terms' | 'privacy' | 'ai', { title: string; points: string[] }> = {
+  terms: {
+    title: '用户服务协议',
+    points: [
+      '「家和」为你与家人提供健康指标记录、检验报告整理、生活计划与 AI 健康参考服务。',
+      '所有 AI 回答与报告解读仅用于健康信息整理与就医沟通参考，不构成医疗诊断、处方或急症处置依据；具体诊疗请以线下医生面诊为准。',
+      '请妥善保管账号密码，并确保在添加或查看家人健康档案时已获得相应成员知情与授权。',
+    ],
+  },
+  privacy: {
+    title: '隐私政策',
+    points: [
+      '家庭成员档案按成员独立隔离管理，不同账号仅能按授权范围访问对应成员的健康资料。',
+      '报告原件、结构化指标、生活计划及个人健康记录均保存在本地服务中，不会在未经你允许的情况下向无关第三方共享。',
+      '你可以随时在「我的 → 隐私与 AI 授权」中查看、修改或一键撤回所有云端 AI 授权，也可随时切换为「仅本地处理」。',
+    ],
+  },
+  ai: {
+    title: '小康 AI 健康服务说明',
+    points: [
+      '同意并登录后，系统将为当前尚未配置隐私策略的家庭成员默认开启小康 AI 服务，包括：报告云端识别、报告解读与健康问答、历史指标趋势对照、健康档案背景参考与长期健康记忆。',
+      '向云端 AI 发送健康问题与报告指标前，系统会自动隐去姓名、出生日期等个人身份信息；报告识别结果须经你人工核对受检者后才会写入正式档案并关联历史资料。',
+      '开启后日常聊天与上传报告无需重复弹窗确认；如你希望更严格控制，随时可在聊天页右上角「🛡️」或「我的 → 隐私与 AI 授权」逐项关闭或切为每次确认。',
+    ],
+  },
+}
 
 async function refreshCaptcha() {
   if (captchaLoading.value || props.checking || props.submitting) return
@@ -48,6 +78,18 @@ watch(() => props.submitting, (submitting, wasSubmitting) => {
   if (wasSubmitting && !submitting) void refreshCaptcha()
 })
 
+function doEmitSubmit() {
+  if (!captcha.value) return
+  passwordVisible.value = false
+  emit('submit', {
+    username: username.value.trim(),
+    password: password.value,
+    captcha_id: captcha.value.id,
+    captcha_code: captchaCode.value,
+    ai_consent_agreed: agreed.value,
+  })
+}
+
 function submit() {
   if (props.checking || props.submitting || !captcha.value) return
   const account = username.value.trim()
@@ -56,8 +98,17 @@ function submit() {
     nextTick(() => usernameField.value?.reportValidity())
     return
   }
-  passwordVisible.value = false
-  emit('submit', { username: account, password: password.value, captcha_id: captcha.value.id, captcha_code: captchaCode.value })
+  if (!agreed.value) {
+    agreePromptOpen.value = true
+    return
+  }
+  doEmitSubmit()
+}
+
+function confirmAgreeAndLogin() {
+  agreed.value = true
+  agreePromptOpen.value = false
+  doEmitSubmit()
 }
 </script>
 
@@ -151,11 +202,70 @@ function submit() {
             </button>
             <span class="sign-in-announcement" role="status">{{ checking ? '正在检查会话' : submitting ? '正在登录' : '' }}</span>
           </div>
+
+          <div class="sign-in-agreement">
+            <button
+              type="button"
+              role="checkbox"
+              class="agreement-radio"
+              :class="{ checked: agreed }"
+              :aria-checked="agreed"
+              aria-label="同意用户服务协议、隐私政策和小康 AI 健康服务说明"
+              @click="agreed = !agreed"
+            >
+              <Check v-if="agreed" :size="12" :stroke-width="3" aria-hidden="true" />
+            </button>
+            <p class="agreement-copy">
+              <span @click="agreed = !agreed">我已阅读并同意</span>
+              <button type="button" class="agreement-link" @click="readingDoc = 'terms'">《用户服务协议》</button>、
+              <button type="button" class="agreement-link" @click="readingDoc = 'privacy'">《隐私政策》</button>和
+              <button type="button" class="agreement-link" @click="readingDoc = 'ai'">《小康 AI 健康服务说明》</button>
+            </p>
+          </div>
         </form>
 
         <button v-if="canOpenServerSettings" type="button" class="sign-in-settings" @click="emit('serverSettings')">
           <Settings :size="17" aria-hidden="true" />服务器设置
         </button>
+      </section>
+    </div>
+
+    <!-- Lightweight agreement confirmation sheet when user clicks Login before checking -->
+    <div v-if="agreePromptOpen" class="agreement-backdrop" @click.self="agreePromptOpen = false">
+      <section class="agreement-sheet" role="dialog" aria-modal="true" aria-label="服务协议与隐私保护">
+        <header class="agreement-sheet-head">
+          <span class="agreement-shield"><ShieldCheck :size="19" aria-hidden="true" /></span>
+          <h2>服务协议与隐私保护</h2>
+          <button type="button" class="agreement-close" aria-label="关闭" @click="agreePromptOpen = false"><X :size="18" /></button>
+        </header>
+        <p class="agreement-sheet-desc">
+          为了让你顺畅使用报告识别与小康 AI 健康问答，请先阅读并同意
+          <button type="button" class="agreement-link" @click="readingDoc = 'terms'">《用户服务协议》</button>、
+          <button type="button" class="agreement-link" @click="readingDoc = 'privacy'">《隐私政策》</button>
+          和
+          <button type="button" class="agreement-link" @click="readingDoc = 'ai'">《小康 AI 健康服务说明》</button>。
+          发送资料前会自动隐去姓名与出生日期，随时可在「我的 → 隐私与 AI 授权」调整或关闭。
+        </p>
+        <div class="agreement-sheet-actions">
+          <button type="button" class="sign-in-submit agreement-primary" @click="confirmAgreeAndLogin">同意并登录</button>
+          <button type="button" class="agreement-cancel" @click="agreePromptOpen = false">暂不同意</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Agreement reader dialog -->
+    <div v-if="readingDoc" class="agreement-backdrop" @click.self="readingDoc = null">
+      <section class="agreement-sheet agreement-doc-sheet" role="dialog" aria-modal="true" :aria-label="agreementDocs[readingDoc].title">
+        <header class="agreement-sheet-head">
+          <h2>{{ agreementDocs[readingDoc].title }}</h2>
+          <button type="button" class="agreement-close" aria-label="关闭" @click="readingDoc = null"><X :size="18" /></button>
+        </header>
+        <ul class="agreement-doc-list">
+          <li v-for="(point, idx) in agreementDocs[readingDoc].points" :key="idx">{{ point }}</li>
+        </ul>
+        <div class="agreement-sheet-actions">
+          <button type="button" class="sign-in-submit agreement-primary" @click="agreed = true; readingDoc = null">我知道了并同意</button>
+        </div>
       </section>
     </div>
   </main>
@@ -341,6 +451,159 @@ function submit() {
   color: var(--login-muted);
   background: transparent;
   font-size: 13px;
+}
+
+.sign-in-agreement {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 0 2px;
+}
+.agreement-radio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin-top: 2px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid #b9c3d8;
+  background: #ffffff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.agreement-radio.checked {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+.agreement-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #6b768c;
+}
+.agreement-copy > span {
+  cursor: pointer;
+}
+.agreement-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #2563eb;
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  vertical-align: baseline;
+}
+.agreement-link:hover {
+  text-decoration: underline;
+  filter: none;
+}
+
+.agreement-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+}
+@media (min-width: 600px) {
+  .agreement-backdrop {
+    align-items: center;
+  }
+}
+.agreement-sheet {
+  width: min(100%, 400px);
+  background: #ffffff;
+  color: #141824;
+  border-radius: 22px;
+  padding: 20px 20px 18px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+}
+.agreement-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.agreement-sheet-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: #141824;
+  flex: 1;
+}
+.agreement-shield {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: #eef4ff;
+  color: #2563eb;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.agreement-close {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f1f4f9;
+  color: #5d6583;
+}
+.agreement-sheet-desc {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #4e5969;
+}
+.agreement-doc-list {
+  margin: 0 0 18px;
+  padding-left: 18px;
+  display: grid;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #3a4354;
+}
+.agreement-sheet-actions {
+  display: grid;
+  gap: 8px;
+}
+.agreement-primary {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 13px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 650;
+}
+.agreement-cancel {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px;
+  border: 0;
+  background: transparent;
+  color: #6b768c;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.agreement-cancel:hover {
+  color: #141824;
+  filter: none;
 }
 
 @media (max-width: 760px) {
