@@ -109,7 +109,7 @@ _DOSING_SECTION = re.compile(r'剂量方案|药物剂量|受体阻滞剂|通道�
 _DELIVERY_SECTION = re.compile(r'人员提供治疗|工作人员开展治疗|任务转移|task (?:shifting|sharing)|nonphysician')
 _FIBROSIS_STAGING = re.compile(r'纤维化分期|fibrosis staging|stage of liver fibrosis')
 _FIBROSIS_QUESTION = re.compile(r'纤维化|肝硬化|脂肪肝|弹性成像|cirrhosis|fibrosis|steatosis|steatotic|masld|fib-4')
-_MEDICATION_REQUEST = re.compile(r'服药|药物|用药|药品|副作用|药名|用过|服用|medicine|drug|medication')
+_MEDICATION_REQUEST = re.compile(r'服药|药物|用药|药品|副作用|药名|用过|服用|他汀|降脂药|安全|肌酸激酶|medicine|drug|medication')
 _EVIDENCE_TYPES = {
     'risk_enhancer': r'风险增强|危险增强|风险修饰|risk enhanc|risk modifi',
     'risk_stratification': r'风险分层|危险分层|总体风险|overall risk|risk stratification|risk assessment',
@@ -208,6 +208,8 @@ def plan_search(question, findings, profile, *, joint_focus=False):
         }
         for procedure in sorted(procedures, key=lambda value: value or ''):
             lanes.extend(('glucose_method', query) for query in labels[procedure])
+    if _MEDICATION_REQUEST.search(normalized):
+        lanes.append(('medication', f'{normalized[:100]} 用药安全 监测 转氨酶 肌酸激酶 不良反应'))
     for group in groups:
         terms = TOPIC_TERMS.get(group, (group,))
         keywords.extend(terms)
@@ -281,7 +283,7 @@ def _special_scope(chunk, document, plan, question, profile, facts=()):
         if re.search(r'(?:\badults?\b|成人).{0,50}\d|\d.{0,35}(?:\badults?\b|成人)|over \d+ years of age', body):
             return 'adult_reference_values'
     document_topics = {group for group, terms in TOPIC_TERMS.items() if _mentions(article, terms)}
-    if document_topics and not document_topics.intersection(plan.groups):
+    if document_topics and not document_topics.intersection(plan.groups) and not (chunk.category == 'medication' and has_medication_context):
         return 'different_document_topic'
     if _DOSING_SECTION.search(path) and not has_medication_context:
         return 'dosing_scope_unspecified'
@@ -508,11 +510,27 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
         and (chunk.topic == 'management' or chunk.category == 'diet')
         and ('生活方式' in (chunk.section or '') or '生活方式' in (chunk.title or ''))
     }
+    has_med_query = bool(_MEDICATION_REQUEST.search(kb.normalize(question)))
+    q_norm = kb.normalize(question)
+    medication_ids = set()
+    if has_med_query:
+        for chunk, _ in eligible:
+            if chunk.category != 'medication':
+                continue
+            kw_text = ' '.join(chunk.keywords) if isinstance(chunk.keywords, list) else str(chunk.keywords or '')
+            med_text = kb.normalize(' '.join(filter(None, [
+                chunk.title, chunk.section, chunk.summary, kw_text,
+            ])))
+            # Match specific medication class/drug tokens present in both user question and chunk metadata
+            med_terms = ('他汀', '阿托伐他汀', '瑞舒伐他汀', '降脂药', '降压药', '降糖药', '二甲双胍', '氨氯地平', '肌酸激酶')
+            if any(term in q_norm and term in med_text for term in med_terms):
+                medication_ids.add(chunk.id)
     lexical = sorted((chunk.id for chunk, _ in eligible if features[chunk.id][0] or
                       features[chunk.id][1] or (features[chunk.id][2] and features[chunk.id][3])
-                      or chunk.id in lifestyle_ids),
-                     key=lambda identifier: (-len(features[identifier][0]), -len(features[identifier][1]),
-                                             -int(features[identifier][4]), lexical_native.get(identifier, 999), identifier))
+                      or chunk.id in lifestyle_ids or chunk.id in medication_ids),
+                     key=lambda identifier: (-int(identifier in medication_ids), -len(features[identifier][0]),
+                                             -len(features[identifier][1]), -int(features[identifier][4]),
+                                             lexical_native.get(identifier, 999), identifier))
     lexical_ranks = {identifier: rank for rank, identifier in enumerate(lexical, 1)}
     candidates = set(lexical) | set(lexical_native) | set(vector_ranks)
     ranked = []
@@ -530,7 +548,8 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             and (chunk.topic == 'management' or chunk.category == 'diet')
             and ('生活方式' in section or '生活方式' in (chunk.title or ''))
         )
-        score = (0.51 if markers else 0.48 if is_lifestyle_mgmt else 0.28 if topic_body and topic_heading else 0.0)
+        is_medication_safety = identifier in medication_ids
+        score = (0.56 if is_medication_safety else 0.51 if markers else 0.48 if is_lifestyle_mgmt else 0.28 if topic_body and topic_heading else 0.0)
         score += 0.11 if markers & heading else 0.0
         score += 0.10 if topic_body else 0.0
         score += 0.08 if topic_heading else 0.0
@@ -548,9 +567,9 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             score -= 0.15
         # Passage relevance is an absolute gate; reciprocal ranks only break
         # ties and cannot rescue a weakly related vector or keyword match.
-        passed = bool((markers or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) and score >= threshold and not is_references)
+        passed = bool((markers or is_medication_safety or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) and score >= threshold and not is_references)
         reason = ('bibliography' if is_references else
-                  'no_direct_support' if not (markers or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) else
+                  'no_direct_support' if not (markers or is_medication_safety or is_lifestyle_mgmt or (topic_body and topic_heading and clinical)) else
                   'below_threshold' if not passed else 'eligible')
         purposes = [kind for kind, pattern in _EVIDENCE_TYPES.items() if re.search(pattern, section + '\n' + passage)]
         fused = sum(1 / (60 + ranks[identifier]) for ranks in (lexical_ranks, lexical_native, vector_ranks)
@@ -593,8 +612,9 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             direct_risk = next((row for row in approved if 'risk_stratification' in row[0]['evidence_types']
                                 and meets_direct_risk_floor(row[3].original_text or row[3].summary, current)), None)
     audit['direct_risk_candidate'] = direct_risk[0]['id'] if direct_risk else None
+    med_row = next((row for row in approved if row[3].id in medication_ids), None) if medication_ids else None
     found, seen, covered = [], set(), set()
-    leading = [direct_risk, joint, *ordered] if joint_focus else [direct_risk, *ordered, joint]
+    leading = [med_row, direct_risk, joint, *ordered] if joint_focus else [med_row, direct_risk, *ordered, joint]
     for row in [*filter(None, leading), *approved]:
         entry, _, _, chunk, document = row
         key = (document.id, chunk.chapter_path or chunk.section, tuple(entry['matches']))
@@ -624,14 +644,30 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             if entry not in audit['recall']:
                 audit['recall'].append(entry)
             audit['risk_candidate'] = item['id']
-    if plan.intent == 'management' and len(found) < 5:
+    if plan.intent in ('management', 'review') and len(found) < 6:
         lifestyle_row = next(
             (row for row in approved
              if (row[3].category == 'diet' or '生活方式' in (row[3].title or '') or '生活方式' in (row[3].section or ''))
              and not any(item['id'] == row[0]['id'] for item in found)),
             None,
         )
-        if lifestyle_row:
+        if not lifestyle_row and plan.intent == 'review' and findings:
+            # Allow bundled clinical lifestyle core for full report interpretation with abnormal findings
+            has_abn = any(f.get('abnormal_codes') for f in findings)
+            if has_abn:
+                cand = next(
+                    ((ch, doc) for ch, doc in eligible
+                     if (ch.category == 'diet' or '生活方式' in (ch.title or ''))
+                     and features[ch.id][2] and features[ch.id][4]
+                     and not any(item['id'] == f'KB-{ch.id:03}' for item in found)),
+                    None,
+                )
+                if cand:
+                    chunk, document = cand
+                    item = kb.source(chunk, document)
+                    item.update(retrieval_mode=mode, matched_indicators=[], evidence_types=[])
+                    found.append(item)
+        elif lifestyle_row:
             entry, _, _, chunk, document = lifestyle_row
             item = kb.source(chunk, document)
             item.update(retrieval_mode=mode, matched_indicators=entry['matches'], evidence_types=entry['evidence_types'])
@@ -640,6 +676,22 @@ def retrieve_report(db, question, findings, profile, *, facts=(), limit=None, ra
             covered.update(entry['matches'])
             if entry not in audit['recall']:
                 audit['recall'].append(entry)
+    # When LDL-C is abnormal and ApoB is also measured in the report, surface ApoB-vs-LDL discordance KB evidence
+    if findings and len(found) < 6:
+        abn_all = {code for f in findings for code in f.get('abnormal_codes', ())}
+        present_all = {row.get('code') for f in findings for row in selected_report_values(f)}
+        if 'ldl' in abn_all and 'apob' in present_all:
+            apob_cand = next(
+                ((ch, doc) for ch, doc in eligible
+                 if ch.indicator_code == 'apob'
+                 and not any(item['id'] == f'KB-{ch.id:03}' for item in found)),
+                None,
+            )
+            if apob_cand:
+                chunk, document = apob_cand
+                item = kb.source(chunk, document)
+                item.update(retrieval_mode=mode, matched_indicators=['apob'], evidence_types=[])
+                found.append(item)
     abnormal = {code for finding in findings for code in finding.get('abnormal_codes', ())}
     expand_referenced_tables(db, found, rows, plan, question, profile, facts, abnormal)
     audit['selected'] = [item['id'] for item in found]

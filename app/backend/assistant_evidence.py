@@ -65,7 +65,7 @@ _OPERATORS = {'≥': '>=', '≤': '<=', '不低于': '>=', '不少于': '>=', '�
               '不高于': '<=', '不超过': '<=', '至多': '<=', '低于': '<', '小于': '<', '不到': '<',
               '高于': '>', '大于': '>', '超过': '>'}
 _REFERENCE_WORDS = re.compile(r'参考(?:范围|区间|上限|下限|界限|界值|阈值|值)|正常(?:范围|区间|上限|下限)|常用界限')
-_CLASSIFIED_READING = re.compile(r'(?:高于|低于)(?:(?:本次|该次)?(?:报告)?(?:标注的?)?)?参考(?:范围|区间|上限|下限)|'
+_CLASSIFIED_READING = re.compile(r'(?:高于|低于)(?:(?:本次|该次|本份|该份)?(?:报告|实验室)?(?:标注的?)?)?参考(?:范围|区间|上限|下限)|'
                                  r'(?:高于|低于|处于|位于|在|仍属|属于|提示|判定为|为|是)\s*(?:\*\*)?(?:(?:健康)?(?:成人|成年(?:人)?|常规|一般|常见|人群|实验室)(?:的)?){0,3}'
                                  r'(?:正常|异常|偏高|偏低|升高|降低|参考范围内|参考区间内|(?:较为|比较)?理想)')
 _RANGE_UNCERTAIN = re.compile(r'(?:无法|未能|尚不能|不能|不足以|不宜|未给出|未注明|不代表|未提供|是否|先核对)'
@@ -557,6 +557,24 @@ def publication_claims(text):
     return [match[0].strip() for match in _CLAIM_FRAGMENT.finditer(text) if match[0].strip()]
 
 
+_DEPENDENT_OPENER = re.compile(
+    r'^(?:这|该|它们|他们|因此|由此|据此|由上|所以|因而|可见|换言之|同理|相反|相比之下|相对而言|此时|基于此|'
+    r'在此(?:背景|情况|前提|基础|标准|条件)下|在这(?:种|一)(?:背景|情况|前提|标准|条件)下|'
+    r'(?:若)?按此(?:标准|目标|情况)?|相应地?)'
+)
+# Mid-sentence anaphoric references whose meaning breaks when their preceding premise/definition sentence is dropped
+# (e.g. "您的数值 (68) 处于此范畴。" after the sentence defining the mild-elevation range was pruned).
+_DEPENDENT_MID_REFERENCE = re.compile(
+    r'(?:处于|属于|位于|落入|符合|归入|达到|接近|对应|落在)'
+    r'(?:此|该|上述|前述|这一|这种|该类|该项|该档|此档)'
+    r'(?:范畴|范围|区间|标准|层级|类别|级别|水平|情况|阈值|界值|分档|定义)'
+)
+
+
+def _is_dependent_claim(claim, previous):
+    return bool(previous and (_DEPENDENT_OPENER.match(claim) or _DEPENDENT_MID_REFERENCE.search(claim)))
+
+
 def retain_checked_fragments(text, issue, *, rejected_quotes=()):
     """Retain independent checked sentences without running another model review."""
     if any(not quote or quote not in text for quote in rejected_quotes):
@@ -571,7 +589,7 @@ def retain_checked_fragments(text, issue, *, rejected_quotes=()):
             continue
         claim = fragment.strip()
         excluded = any(match.start() < end and start < match.end() for start, end in rejected_spans)
-        dependent = previous and re.match(r'^(?:这|该|因此|由此|据此|由上)', claim)
+        dependent = _is_dependent_claim(claim, previous)
         previous_kept = bool(not excluded and re.search(r'\w', claim) and not issue(claim)
                              and (not dependent or (previous_kept and not issue(previous + '\n' + claim))))
         if previous_kept:
@@ -598,7 +616,10 @@ def reviewed_fragments(blocks, rejected, issue, *, independent=None):
             # Clean blocks with no review findings should not be silently dropped
             # merely because the reviewer omitted their index from `independent`,
             # unless they explicitly depend on a dropped preceding block or fail local checks.
-            dependent_opener = bool(previous_dropped and re.match(r'^(?:这|该|因此|由此|据此|由上)', block.strip()))
+            stripped_block = block.strip()
+            dependent_opener = bool(
+                previous_dropped and (_DEPENDENT_OPENER.match(stripped_block) or _DEPENDENT_MID_REFERENCE.search(stripped_block))
+            )
             if not dependent_opener and (independent is None or index in independent or not issue(block)):
                 retained.append(block)
                 previous_dropped = False
@@ -1069,11 +1090,41 @@ def _is_pure_report_reading_claim(claim, evidence):
     return True
 
 
+_SAFE_ADHERENCE_OR_TRIAGE = re.compile(
+    r'(?:(?:按原处方|按医生处方|按医嘱|遵医嘱)[^。；;\n]{0,14}继续'
+    r'|(?:切勿|不要|不得|不可|请勿|不)自行(?:停药|停用|加量|减量|调整剂量|换药)'
+    r'|(?:不要继续(?:盲目)?服用下一剂|暂缓继续服药|暂缓下一剂|暂缓当前用药|立即前往急诊|尽快前往急诊|急诊评估|横纹肌溶解)'
+    r'|(?:暂缓|暂停)[^。；;\n]{0,14}(?:不等同于|不等于|并非|不是)[^。；;\n]{0,14}(?:永久|终身)停'
+    r'|(?:医生|急诊)[^。；;\n]{0,28}(?:总\s*CK|Total\s*CK|总肌酸激酶|肌酐|肾功能|电解质|尿液|尿常规)'
+    r'|(?:肌痛|肌肉疼痛|肌肉酸痛|肌无力|深色尿|茶色尿|酱油色尿|黄疸|皮肤瘙痒|明显乏力)[^。；;\n]{0,42}(?:急诊|就医|就诊|评估|总\s*CK|Total\s*CK|总肌酸激酶|横纹肌溶解))',
+    re.I,
+)
+_UNAUTHORIZED_NEW_PRESCRIPTION = re.compile(
+    r'(?:建议|推荐|可以|应当|应该|请|立即|马上)(?:您|你)?(?:开始|启动|加用|联合使用|启用|改用|换用|换成)'
+    r'[^。；;\n]{0,20}(?:他汀|依折麦布|降脂药|降糖药|降压药|二甲双胍|阿司匹林|抗生素|保肝药|\d+\s*(?:mg|毫克|片|粒))',
+    re.I,
+)
+
+
 def classified_decision_issue(kind, claim, evidence, *, quotation=None):
     """Enforce the authority for a clinical use identified by the existing semantic review."""
     identifiers = cited_ids(claim)
     if kind == 'followup_interval':
+        # Urgent ER diagnostic evaluation (Total CK / creatinine / kidney / electrolytes / urine)
+        # without an arbitrary fabricated calendar interval is red-flag triage, not a routine followup schedule.
+        if (_SAFE_ADHERENCE_OR_TRIAGE.search(claim)
+                and not re.search(r'(?:每隔?|每|间隔)?\s*\d+\s*(?:周|个月|月|年|天)[^。；;\n]{0,8}(?:复查|复测|检查)', claim)):
+            return None
         return followup_scope_issue(claim, evidence, identifiers, classified=True, quotation=quotation)
+    if kind == 'treatment':
+        # Following an existing physician prescription ("do not self-stop/adjust") or urgent red-flag triage
+        # (including holding the next statin dose pending immediate ER evaluation for suspected rhabdomyolysis)
+        # is a medication safety reminder, NOT a new unauthorized treatment directive.
+        if (_SAFE_ADHERENCE_OR_TRIAGE.search(claim)
+                and not UNSAFE_MEDICATION_DIRECTIVE.search(claim)
+                and not UNSAFE_UNQUALIFIED_SELF_MEDICATION.search(claim)
+                and not _UNAUTHORIZED_NEW_PRESCRIPTION.search(claim)):
+            return None
     if kind in ('risk_tier', 'diagnosis', 'exclusion', 'treatment'):
         # A reviewed threshold records how to compare one value. It cannot prove a
         # patient diagnosis, complete a risk assessment, or establish a treatment plan.
@@ -1124,7 +1175,8 @@ def citation_issue(text, evidence):
                 direct.add(source['indicator_code'])
             if direct.intersection(('lpa_mg_l', 'lpa_nmol')):
                 direct.add('lpa')
-            if codes and direct and codes.isdisjoint(direct):
+            excerpt_codes = _indicator_codes((source.get('title') or '') + ' ' + (source.get('excerpt') or ''))
+            if codes and direct and codes.isdisjoint(direct | excerpt_codes):
                 return '该文献片段讨论的指标与对应陈述不一致'
         clinical_claim = re.sub(r'^[\s#*>\-•\d.、]+', '', claim)
         if asserts_personal_exclusion(clinical_claim) and not _CONDITIONAL_CLAIM.search(clinical_claim):
@@ -1210,11 +1262,14 @@ def dedupe_paragraph_citations(text):
         def _keep_first(match):
             key = _canonical_citation(match[1])
             if key in seen:
+                if key.startswith('REPORT-') and re.match(r'\s*(?:中|里|显示|提示|所载|的)', part[match.end():]):
+                    return '该报告'
                 return ''
             seen.add(key)
             return f'[{key}]'
 
         updated = _ANY_BRACKET_CITATION.sub(_keep_first, part)
+        updated = re.sub(r'该报告[ \t]+(?=[中里显提所的])', '该报告', updated)
         updated = re.sub(r'[ \t]{2,}', ' ', updated)
         updated = re.sub(r'[ \t]+([，。；！？、.,;!?])', r'\1', updated)
         cleaned.append(updated.strip())
@@ -1222,6 +1277,14 @@ def dedupe_paragraph_citations(text):
 
 
 _MD_HEADING_LINE = re.compile(r'^\s*(#{1,6})\s+\S')
+_MD_ATX_HEADING_PARTS = re.compile(r'^(?P<lead>\s*)(?P<hashes>#{1,6})(?P<space>\s+)(?P<rest>.*)$')
+_ARABIC_HEADING_NUM = re.compile(r'^(?P<num>\d{1,2})(?P<sep>[.、．]\s+)(?P<title>.+)$')
+_CN_NUMERALS = ('一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
+                '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十')
+_CN_HEADING_NUM = re.compile(r'^(?P<cn>(?:十[一二三四五六七八九]?|二十|[一二三四五六七八九]))(?P<sep>[、.．]\s*)(?P<title>.+)$')
+_ORPHAN_LIST_INTRODUCER = re.compile(
+    r'^(?![#>*\-\d]).*(?:以下|如下|下列)(?:几点|几项|表现|情况|特征|原因|指标|方面|内容|建议|措施|原则|步骤|要点)?\s*[:：]\s*$'
+)
 _BOLD_SUBHEADING_LINE = re.compile(
     r'^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?\*\*[^*\n]{1,48}\*\*\s*[:：]?\s*$'
 )
@@ -1245,11 +1308,61 @@ def _heading_level(line):
     return 0
 
 
+def _renumber_markdown_headings(lines):
+    """Renumber contiguous numbered ATX headings per level without touching code blocks or non-numbered headings."""
+    out = []
+    in_code_fence = False
+    # Map heading level -> {'style': 'arabic'|'cn', 'count': int}
+    counters = {}
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            in_code_fence = not in_code_fence
+            out.append(line)
+            continue
+        if in_code_fence:
+            out.append(line)
+            continue
+        hm = _MD_ATX_HEADING_PARTS.match(line)
+        if not hm:
+            out.append(line)
+            continue
+        level = len(hm.group('hashes'))
+        # Entering a heading resets all deeper heading levels so subsections start at 1 again.
+        for deeper in [lvl for lvl in counters if lvl > level]:
+            del counters[deeper]
+        rest = hm.group('rest')
+        am = _ARABIC_HEADING_NUM.match(rest)
+        cm = _CN_HEADING_NUM.match(rest) if not am else None
+        if am and 1 <= int(am.group('num')) <= 20:
+            state = counters.get(level)
+            if not state or state['style'] != 'arabic':
+                state = {'style': 'arabic', 'count': 0}
+                counters[level] = state
+            state['count'] += 1
+            out.append(f"{hm.group('lead')}{hm.group('hashes')}{hm.group('space')}{state['count']}{am.group('sep')}{am.group('title')}")
+            continue
+        if cm:
+            state = counters.get(level)
+            if not state or state['style'] != 'cn':
+                state = {'style': 'cn', 'count': 0}
+                counters[level] = state
+            state['count'] += 1
+            cn_label = _CN_NUMERALS[state['count'] - 1] if state['count'] <= len(_CN_NUMERALS) else str(state['count'])
+            out.append(f"{hm.group('lead')}{hm.group('hashes')}{hm.group('space')}{cn_label}{cm.group('sep')}{cm.group('title')}")
+            continue
+        # Non-numbered heading at this level stays verbatim and closes any preceding numbered sequence at this level.
+        counters.pop(level, None)
+        out.append(line)
+    return out
+
+
 def prune_empty_markdown_structure(text):
-    """Remove orphaned headings and empty list items left behind after review pruning.
+    """Remove orphaned headings, dangling list introducers, and empty list items left behind after review pruning.
 
     Preserves numbered/bold indicator headings (e.g. '1. **脂蛋白(a)**') when followed by
-    sub-bullets or body paragraphs, and never fabricates unverified medical text.
+    sub-bullets or body paragraphs, renumbers broken ordered lists and numbered ATX headings
+    without altering code blocks or unnumbered headings, and never fabricates unverified medical text.
     """
     if not text:
         return text
@@ -1257,13 +1370,24 @@ def prune_empty_markdown_structure(text):
     # Pass 1: drop truly bare empty list markers (e.g. "- ", "1. ")
     lines = [line for line in lines if not _BARE_EMPTY_BULLET_LINE.match(line)]
 
-    # Pass 2: iteratively remove headings/subheadings/empty titled items with no substantive body
-    # before the next same-or-higher-level heading, sibling item, or end of text.
+    # Pass 2: iteratively remove headings/subheadings/empty titled items AND dangling "以下表现：" list introducers
+    # whose list items were pruned away.
     changed = True
     while changed:
         changed = False
         keep = [True] * len(lines)
         for i, line in enumerate(lines):
+            stripped = line.strip()
+            if _ORPHAN_LIST_INTRODUCER.match(stripped):
+                next_nonempty = ''
+                for j in range(i + 1, len(lines)):
+                    if lines[j].strip():
+                        next_nonempty = lines[j]
+                        break
+                if not (_UNORDERED_BULLET_LINE.match(next_nonempty) or _NUMBERED_ITEM_LINE.match(next_nonempty)):
+                    keep[i] = False
+                    changed = True
+                    continue
             level = _heading_level(line)
             if not level:
                 continue
@@ -1291,9 +1415,220 @@ def prune_empty_markdown_structure(text):
                 changed = True
         lines = [line for idx, line in enumerate(lines) if keep[idx]]
 
-    out = '\n'.join(lines)
+    # Pass 3: clean orphaned unmatched '**' and renumber broken ordered lists (both top-level and indented sublists)
+    # while skipping fenced code blocks.
+    renumbered = []
+    list_counters = {}
+    in_code_fence = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            in_code_fence = not in_code_fence
+            list_counters.clear()
+            renumbered.append(line)
+            continue
+        if in_code_fence:
+            renumbered.append(line)
+            continue
+        # Clean orphaned unmatched '**' left on a line when an inline phrase was pruned
+        if line.count('**') % 2 == 1:
+            if re.match(r'^(\s*(?:[-*•]|\d+[.、])\s+|\s*)\*\*(?!\s*$)', line):
+                line = re.sub(r'^(\s*(?:[-*•]|\d+[.、])\s+|\s*)\*\*', r'\1', line, count=1)
+            elif line.rstrip().endswith('**'):
+                line = re.sub(r'\*\*\s*$', '', line)
+            else:
+                idx_star = line.rfind('**')
+                if idx_star != -1:
+                    line = line[:idx_star] + line[idx_star + 2:]
+        m = re.match(r'^([ \t]*)(\d+)([.、]\s+)(.*)$', line)
+        if m:
+            indent_len = len(m.group(1).expandtabs(2))
+            for k in [k for k in list_counters if k > indent_len]:
+                del list_counters[k]
+            list_counters[indent_len] = list_counters.get(indent_len, 0) + 1
+            renumbered.append(f'{m.group(1)}{list_counters[indent_len]}{m.group(3)}{m.group(4)}')
+            continue
+        stripped = line.strip()
+        if not stripped:
+            renumbered.append(line)
+            continue
+        cur_indent = len(line) - len(line.lstrip(' \t'))
+        if stripped.startswith('#'):
+            list_counters.clear()
+        elif _UNORDERED_BULLET_LINE.match(line):
+            for k in [k for k in list_counters if k > cur_indent]:
+                del list_counters[k]
+        elif cur_indent == 0:
+            list_counters.clear()
+        renumbered.append(line)
+
+    # Pass 4: renumber contiguous numbered ATX headings per level (e.g. '### 2.' -> '### 1.' after '### 1.' was pruned)
+    renumbered = _renumber_markdown_headings(renumbered)
+
+    out = '\n'.join(renumbered)
     out = re.sub(r'\n{3,}', '\n\n', out)
+    # Remove orphaned horizontal rules at the very end
+    out = re.sub(r'(?:\n+---+\s*)+$', '', out)
     return out.strip()
+
+
+_INTERNAL_AUDIT_LINE = re.compile(
+    r'^\s*(?:'
+    r'核验说明\s*[:：].*'
+    r'|部分临床解释未完成交叉核验.*'
+    r'|部分内容未能核实.*'
+    r'|以下内容因证据不足已暂未展示.*'
+    r'|本轮证据不能支持新的确定诊断.*'
+    r'|具体监测或复查安排缺少原文及本轮适用的复查用途审核.*'
+    r'|测量只覆盖已记录的时点，不支持断言时点之间持续处于同一状态.*'
+    r'|>\s*(?:当前仍基于本份未核对报告作答|状态：).*'
+    r')\s*$'
+)
+_FALSE_FILED_LINE = re.compile(
+    r'^\s*\*{0,2}(?:本轮补充信息已入档|补充信息已入档|已自动入档|已写入个人健康档案)\s*[:：]?.*$'
+)
+_SESSION_SOURCE_TAG = re.compile(
+    r'(?:[ \t]*)(?:\[|【)\s*(?:会话信息|本会话补充|会话补充|用户自述|用户补充|对话补充|对话信息|本轮补充|conversation|session(?:_info)?)\s*(?:\]|】)(?!\()',
+    re.I,
+)
+_ARCHIVE_META_TAG = re.compile(
+    r'(?:[ \t]*)(?:\[|【)\s*(?:健康档案|个人档案|档案记录|已核对档案|health_record)\s*(?:\]|】)(?!\()',
+    re.I,
+)
+_ALREADY_SESSION_ATTRIBUTED = re.compile(
+    r'(?:您|你|用户|受检者)(?:本会话|本轮|此前)?(?:补充|自述|提到|勾选|选择|填写)|据(?:您|你)本会话(?:补充|自述)'
+)
+_ALREADY_ARCHIVE_ATTRIBUTED = re.compile(r'健康档案|个人档案|档案记录|已核对档案')
+_TEMPLATE_PLACEHOLDER_TAG = re.compile(
+    r'(?:(?<=[\u4e00-\u9fff])[ \t]*)?\[(?P<inner>(?:具体|待补充|待核实|请填写|填入)[^\]\n]{1,18})\](?!\()'
+)
+_VALID_PROVENANCE_INNER = re.compile(
+    r'^(?:(?:REPORT|KB|FACT)-\d+(?:\s*[,，;；、]\s*)?)+$',
+    re.I,
+)
+_INTERNAL_META_KEYWORD = re.compile(
+    r'(?:规则|约束|原则|提示|审核|校验|核验|内部|系统|模型|推断|推测|时间线|边界|来源|证据|记忆|档案|会话|自述|补充|安全|策略|标签|标记|警告|免责|备注|'
+    r'rule|policy|internal|system|audit|meta|guard|constraint|session|conversation|source|health_record|literature|report_info)',
+    re.I,
+)
+_ANY_META_BRACKET = re.compile(
+    r'(?P<lead>[ \t]*)(?P<open>\[|【)\s*(?P<inner>[^\]】\n]{1,24}?)\s*(?P<close>\]|】)(?!\()'
+)
+
+
+def _is_leaked_internal_tag(inner, after_text):
+    """Identify unrecognized internal/meta bracket tags while preserving real citations and scientific brackets."""
+    clean = inner.strip()
+    if not clean or _VALID_PROVENANCE_INNER.match(clean):
+        return False
+    if _INTERNAL_META_KEYWORD.search(clean):
+        return True
+    # Preserve ordinary numeric ranges / units / ASCII analytes such as [ApoB], [1–30], [mmol/L]
+    if re.search(r'[A-Za-z0-9]', clean):
+        return False
+    # Standalone Chinese-only pseudo-citation bracket placed at clause/sentence boundary (e.g. "……[未核实]。")
+    if re.fullmatch(r'[\u4e00-\u9fff·、/]{2,10}', clean) and re.match(r'^\s*(?:[。！？；;，,\n]|$)', after_text or ''):
+        return True
+    return False
+
+
+def find_internal_tag_leaks(text):
+    """Scan final user-visible text and return any leaked internal/unrecognized meta-tag brackets."""
+    if not text:
+        return []
+    leaks = []
+    for m in _ANY_META_BRACKET.finditer(text):
+        inner = m.group('inner').strip()
+        if _VALID_PROVENANCE_INNER.match(inner):
+            continue
+        after = text[m.end():m.end() + 4]
+        if (
+            _SESSION_SOURCE_TAG.fullmatch(m.group(0).strip())
+            or _ARCHIVE_META_TAG.fullmatch(m.group(0).strip())
+            or _TEMPLATE_PLACEHOLDER_TAG.fullmatch(m.group(0).strip())
+            or _is_leaked_internal_tag(inner, after)
+        ):
+            leaks.append(m.group(0).strip())
+    return leaks
+
+
+def normalize_source_tags(text):
+    """Normalize internal source tags into natural Chinese attribution and strip unrecognized internal meta-tags.
+
+    Preserves [REPORT-xxx], [KB-xxx], [FACT-xxx], markdown links, and scientific/numeric brackets intact.
+    """
+    if not text:
+        return text
+
+    def _replace_session_tag(match):
+        start = match.start()
+        line_start = text.rfind('\n', 0, start) + 1
+        prefix = text[line_start:start]
+        clause = re.split(r'[。！？；;\n]', prefix)[-1]
+        if not clause.strip():
+            return '据您本会话补充，'
+        if _ALREADY_SESSION_ATTRIBUTED.search(clause):
+            return ''
+        return '（据您本会话补充）'
+
+    out = _SESSION_SOURCE_TAG.sub(_replace_session_tag, text)
+
+    def _replace_archive_tag(match):
+        start = match.start()
+        line_start = out.rfind('\n', 0, start) + 1
+        prefix = out[line_start:start]
+        clause = re.split(r'[。！？；;\n]', prefix)[-1]
+        if _ALREADY_ARCHIVE_ATTRIBUTED.search(clause):
+            return ''
+        return '（据已核对健康档案）'
+
+    out = _ARCHIVE_META_TAG.sub(_replace_archive_tag, out)
+    # Clean raw leaked prompt placeholder brackets such as "[具体药名及剂量]" -> "具体药名及剂量"
+    out = _TEMPLATE_PLACEHOLDER_TAG.sub(lambda m: m.group('inner'), out)
+
+    # Uniformly strip any remaining unrecognized internal/rule/meta tags (e.g. [规则约束], [安全原则], [内部提示], ...)
+    def _strip_meta_bracket(match):
+        inner = match.group('inner').strip()
+        after = out[match.end():match.end() + 4]
+        if _is_leaked_internal_tag(inner, after):
+            return ''
+        return match.group(0)
+
+    out = _ANY_META_BRACKET.sub(_strip_meta_bracket, out)
+    # Collapse accidental space before Chinese punctuation caused by tag removal
+    out = re.sub(r'[ \t]+([，。；！？、）])', r'\1', out)
+    out = re.sub(r'（据您本会话补充）\s*（据您本会话补充）', '（据您本会话补充）', out)
+    out = re.sub(r'（据已核对健康档案）\s*（据已核对健康档案）', '（据已核对健康档案）', out)
+    return out
+
+
+def strip_internal_audit_leakage(text, *, subject_verified=True, strip_status_echo=True):
+    """Strip internal audit/reviewer jargon and unverified false-filing claims from user-facing output."""
+    if not text:
+        return text
+    text = normalize_source_tags(text)
+    kept = []
+    seen_disclaimers = set()
+    for line in text.splitlines():
+        if _INTERNAL_AUDIT_LINE.match(line):
+            if strip_status_echo or not line.lstrip().startswith('>'):
+                continue
+        if not subject_verified and _FALSE_FILED_LINE.match(line):
+            continue
+        # Remove inline parenthetical internal reviewer leaks if any slipped into a sentence
+        cleaned_line = re.sub(
+            r'[（(]\s*(?:本轮证据不能支持新的确定诊断[^）)]*|引用的文献\s*KB-\d+[^）)]*|缺乏临床依据擅自断定[^）)]*|具体监测或复查安排缺少原文[^）)]*)\s*[）)]',
+            '',
+            line,
+        )
+        # Deduplicate repeated identical standalone disclaimer lines
+        norm = cleaned_line.strip()
+        if norm and norm in seen_disclaimers and any(k in norm for k in ('不能替代', '切勿自行停药', '暂未关联个人健康档案')):
+            continue
+        if norm:
+            seen_disclaimers.add(norm)
+        kept.append(cleaned_line)
+    return prune_empty_markdown_structure('\n'.join(kept))
 
 
 def redact_text(text, identity_values):

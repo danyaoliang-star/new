@@ -37,6 +37,8 @@ CATALOG = {
     'egfr': {'name': '估算肾小球滤过率', 'unit': 'mL/min/1.73m²', 'group': '肾功能'},
     'hgb': {'name': '血红蛋白', 'unit': 'g/L', 'group': '血常规'},
     'wbc': {'name': '白细胞计数', 'unit': '10^9/L', 'group': '血常规'},
+    'neut': {'name': '中性粒细胞计数', 'unit': '10^9/L', 'group': '血常规'},
+    'neut_pct': {'name': '中性粒细胞百分比', 'unit': '%', 'group': '血常规'},
     'rbc': {'name': '红细胞计数', 'unit': '10^12/L', 'group': '血常规'},
     'plt': {'name': '血小板计数', 'unit': '10^9/L', 'group': '血常规'},
     'tsh': {'name': '促甲状腺激素', 'unit': 'mIU/L', 'group': '甲状腺功能'},
@@ -96,7 +98,7 @@ UNIT_FACTORS = {
     'glucose': {'mg/dL': 1 / 18.018}, 'fbg': {'mg/dL': 1 / 18.018},
     'apob': {'g/L': 100}, 'apoa1': {'mg/dL': 0.01}, 'creatinine': {'mg/dL': 88.4},
     'lpa': {'mg/L': 0.1}, 'lpa_mg_l': {'mg/dL': 10},
-    'hgb': {'g/dL': 10}, 'wbc': {'K/μL': 1}, 'plt': {'K/μL': 1}, 'tsh': {'μIU/mL': 1},
+    'hgb': {'g/dL': 10}, 'wbc': {'K/μL': 1}, 'neut': {'K/μL': 1}, 'plt': {'K/μL': 1}, 'tsh': {'μIU/mL': 1},
 }
 
 

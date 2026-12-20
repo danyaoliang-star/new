@@ -19,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile, File, Form, Query, Request
@@ -30,7 +30,7 @@ from sqlalchemy import Boolean, Column, Integer, String, Float, ForeignKey, Uniq
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.mysql import DOUBLE, MEDIUMTEXT
-from backend import ai_privacy_consent, care_loop, clinical_applicability, clinical_evidence, health_facts, health_trends, knowledge, knowledge_debug, knowledge_relevance, report_judgment
+from backend import ai_privacy_consent, care_loop, clinical_applicability, clinical_evidence, health_facts, health_trends, knowledge, knowledge_debug, knowledge_relevance, report_judgment, supplement_parser
 from backend import health_memory_foundation as memory_foundation
 from backend.database_config import DatabaseConfigurationError, LIVE_FILES, configured_engine, database_settings
 from backend.assistant_stream import ChatStreamResponse, MEDIA_TYPE as CHAT_STREAM_TYPE, MAX_REPLY_CHARS, model_response
@@ -40,10 +40,11 @@ from backend.assistant_evidence import (CITATION_PROMPT, FACT_CITATION_PROMPT, a
                                         dedupe_paragraph_citations, direct_medication_readback, external_record_attribution_issue, fact_cited_ids, fact_citation_issue, longitudinal_issue,
                                         ordinary_health_scope_issue, requested_fact_source_readback, redact_text,
                                         observation_readback, prune_empty_markdown_structure, report_id as evidence_report_id, retain_checked_fragments, reviewed_fragments,
-                                        strip_citations, trend_claim_issue, validated_model_text)
+                                        strip_citations, strip_internal_audit_leakage, trend_claim_issue, validated_model_text)
 from backend.report_vision_ocr import GEMINI_VISION_DESTINATION, VISION_DESTINATION, VISION_MODEL, VisionOCRError, recognize_report_with_vision
 from backend.report_ocr import extract_dates
 from backend.report_chat import explicit_report_analysis_intent, report_followup_intent, report_upload_help_intent
+from backend.report_visual_card import build_followup_questions, build_longterm_visual, build_report_visual
 from backend.chat_intent import (classify_chat_task, conversation_action, is_comprehensive_synthesis_intent,
                                 is_full_report_interpretation, lifestyle_topics)
 from backend.report_analysis import extract_indicators, extract_pasted_indicators, extract_report_target_notes, report_summary
@@ -1105,6 +1106,10 @@ def message_json(db, message):
                 if saved.get('report_details') and not result.get('analysis_stale'):
                     result['report_details'] = saved['report_details']
                     result['analysis_partial'] = saved.get('analysis_partial', False)
+                if saved.get('report_visual') and not result.get('analysis_stale'):
+                    result['report_visual'] = saved['report_visual']
+                if saved.get('followup_questions') and not result.get('analysis_stale'):
+                    result['followup_questions'] = saved['followup_questions']
                 if kb_items or saved.get('evidence_origin') == 'pasted_report':
                     result['knowledge_sources'] = kb_items
                 if saved.get('knowledge_queried'):
@@ -1130,7 +1135,8 @@ def message_json(db, message):
         legacy_memory = not knowledge and message.mode == 'memory' and '以下是当前成员已保存、仍生效的用户提供信息' in message.content
         if result.get('analysis_stale') or legacy_memory:
             result.update(analysis_stale=True, content='这条回复的档案依据已更新，请查看当前资料或重新提问。')
-            for name in ('report_details', 'knowledge_sources', 'fact_sources', 'measurement_sources',
+            for name in ('report_details', 'report_visual', 'followup_questions',
+                         'knowledge_sources', 'fact_sources', 'measurement_sources',
                          'comparison_task', 'investigation_task'):
                 result.pop(name, None)
     if message.role == 'assistant' and message.mode == 'archive':
@@ -3543,6 +3549,7 @@ class AssistantInput(BaseModel):
     include_long_term_memory: bool | None = None
     confirmed_scope_digest: str | None = Field(default=None, max_length=128)
     standing_consent_revision: int | None = Field(default=None, ge=1)
+    followup_supplement: dict[str, Any] | None = None
 
 
 def message_report_ids(db, message_id):
@@ -3679,6 +3686,11 @@ def build_report_context(db, account, report, archive, *, all_records, include_h
 
 def build_findings_context(current, all_records, *, include_history, archive=None, history_codes=()):
     codes = set(related_codes(current)) | {row['code'] for row in current['ocr_conflicts']} | set(history_codes)
+    # Reliable historical Lp(a) is predominantly genetic and rarely needs routine retesting:
+    # always surface prior verified Lp(a) records (preserving original date & unit mg/dL vs nmol/L)
+    # whenever a lipid panel is analyzed with history enabled.
+    if include_history and codes.intersection({'ldl', 'tc', 'tg', 'hdl', 'apob', 'sdldl', 'lpa', 'lpa_nmol', 'lpa_mg_l'}):
+        codes.update({'lpa', 'lpa_nmol', 'lpa_mg_l'})
     identifier = current['report_id']
     history_rows = [dict(row) for row in all_records if row['code'] in codes and (identifier is None or row.get('report_id') != identifier)
                     and row['data_state'] != 'suspicious' and row.get('analysis_eligible') is not False] if include_history else []
@@ -3929,6 +3941,11 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
         question = DEFAULT_REPORT_QUESTION
     profile = report_patient_profile(member, reports, question, pasted=pasted, pasted_text=pasted_text)
     subject_verified = reports_have_confirmed_subject(db, member, reports)
+    has_subject_conflict = bool(reports and any(report_subject_conflict(member, archive) for _, archive in reports))
+    # Only expose demographics to the generation prompt when subject is verified OR explicitly stated in current user question;
+    # keep `profile` internally for KB applicability (`adult`) without leaking unverified/conflicting OCR ages (e.g. "22岁" on 爸爸's report) into prose!
+    user_stated_profile = report_patient_profile(member, [], question)
+    model_profile = profile if (subject_verified or bool(pasted)) else user_stated_profile
     requested_history, requested_health_context = include_history, include_health_context
     requested_memories = include_health_context if include_memories is None else bool(include_memories)
     include_history = include_history and subject_verified
@@ -3944,17 +3961,31 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
                     include_history=include_history, history_codes=historical_focus)
                     for (report, archive), current in zip(reports, findings)]
         for (report, archive), local in zip(reports, contexts):
-            if individual := report_patient_profile(member, [(report, archive)], ''):
-                local['当前报告']['报告时年龄性别'] = individual
+            if subject_verified:
+                if individual := report_patient_profile(member, [(report, archive)], ''):
+                    local['当前报告']['报告时年龄性别'] = individual
+            elif user_stated_profile:
+                local['当前报告']['报告时年龄性别'] = {**user_stated_profile, '信息来源': '本轮用户明确说明'}
     else:
         findings = [pasted] if pasted else []
         contexts = [build_findings_context(pasted or current_report_evidence(None, None, [], []), records,
                                           include_history=include_history)]
-        if pasted and profile:
-            contexts[0]['当前报告']['报告时年龄性别'] = profile
+        if pasted and model_profile:
+            contexts[0]['当前报告']['报告时年龄性别'] = model_profile
     context = combine_report_contexts(contexts)
+    context['当前日期'] = datetime.now(health_trends.LOCAL_TIME).date().isoformat()
     if not subject_verified:
         context['受检者范围'] = '当前报告尚未完成受检者身份核对，因此暂未关联已有健康档案、历史报告及长期健康记忆（并非用户未提供资料）。'
+        context['数据来源与身份状态'] = {
+            '受检者身份状态': '受检者身份待核对（原件页眉信息与当前档案成员存在差异，切勿使用未核对年龄）' if has_subject_conflict else '受检者身份待核对',
+            '个人健康档案状态': '未关联（严禁调用登录用户或其他家庭成员的年龄、病史、用药史和健康记忆）',
+            '会话补充信息状态': '用户本会话明确补充的信息仅用于当前报告条件性分析，未核对身份前绝不入档或写入个人健康档案',
+        }
+    else:
+        context['数据来源与身份状态'] = {
+            '受检者身份状态': '已核对受检者',
+            '个人健康档案状态': '已关联本成员个人健康档案（严格隔离其他家庭成员数据）' if (include_health_context or include_history) else '受检者已核对，本轮未授权关联个人健康档案',
+        }
     structured = (not followup_mode) and report_judgment.available(findings) and (len(reports) < 2 or subject_verified)
     if followup_mode:
         context['交互模式'] = 'report_followup'
@@ -3967,6 +3998,7 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
                 selected['报告时年龄性别'] = {**attributed, '年龄': years, '年龄来源': '已核对成员与报告日期'}
         if len(contexts) == 1:
             profile = {**profile, **contexts[0]['当前报告'].get('报告时年龄性别', {})}
+            model_profile = {**model_profile, **contexts[0]['当前报告'].get('报告时年龄性别', {})}
     trace = knowledge_debug.new_trace()
     knowledge_debug.record(trace, 'question', chars=len(question), has_profile=bool(profile))
     joint_focus = structured and os.getenv('REPORT_JOINT_RETRIEVAL', '0') == '1'
@@ -3998,8 +4030,8 @@ def prepare_report_analysis(db, account, member, reports, question, *, include_h
     context['报告证据'] = {evidence_report_id(identifier): identifier for identifier in identifiers}
     context['医学依据'] = kb_items
     context['本地文献检索说明'] = report_knowledge_status(kb_items, rag_audit)
-    if profile:
-        context['本报告解读对象'] = profile
+    if model_profile:
+        context['本报告解读对象'] = model_profile
     if pasted:
         context['数据说明'] = '当前报告为用户粘贴的文字。只引用提供了编号的归档报告，不将粘贴值标为人工确认。'
     background = {}
@@ -4117,8 +4149,23 @@ def run_report_analysis(db, account, member, reports, prepared, *, destination, 
             guard()
             judgment = answer if isinstance(answer, report_judgment.PublishedJudgment) else None
             text = judgment.text if judgment else answer
+            text = strip_internal_audit_leakage(text, subject_verified=prepared.subject_verified, strip_status_echo=True)
             if (reports or pasted) and not prepared.subject_verified:
-                text += '\n\n本次仅解读所提供的报告。' + (SUBJECT_NOTICE if reports else '如需结合健康档案，可上传原件并核对受检者。')
+                needs_archive_link = bool(re.search(
+                    r'入档|归档|档案|历史报告|历次|之前.*报告|对比.*历史|对比.*之前|关联.*记录|长期记忆|核对.*身份',
+                    question or '',
+                ))
+                if reports and context.get('交互模式') == 'report_followup' and not needs_archive_link:
+                    has_supplement = bool(re.search(r'补充情况|正在规律服用|服用|家族史|心梗|脑卒中|我父亲|我母亲', question or ''))
+                    status_line = (
+                        '> 状态：本次报告会话已记录您的补充信息｜受检者身份待核对｜个人健康档案未关联。'
+                        if has_supplement else
+                        '> 状态：受检者身份待核对｜个人健康档案未关联（仅基于本份报告与本会话内容分析）。'
+                    )
+                    if status_line not in text:
+                        text += '\n\n' + status_line
+                else:
+                    text += '\n\n本次仅解读所提供的报告。' + (SUBJECT_NOTICE if reports else '如需结合健康档案，可上传原件并核对受检者。')
             return pipeline.Result(safety_note + text, 'model', report_sources=identifiers, report_versions=snapshot,
                                    report_details=judgment.details if judgment else None,
                                    partial=bool(judgment and judgment.partial))
@@ -4316,6 +4363,8 @@ def process_next_automatic_analysis():
                     background=auto_bg,
                     followup_count=0,
                 )
+                auto_visual = build_report_visual(prepared) if outcome.mode == 'model' else None
+                auto_followups = build_followup_questions(prepared) if outcome.mode == 'model' else None
                 current.merge(MessageKnowledge(message_id=message_id, sources=json.dumps(
                     {'knowledge': evidence, 'reports': outcome.report_sources, 'knowledge_queried': True,
                      'outbound_manifest': auto_manifest,
@@ -4323,6 +4372,8 @@ def process_next_automatic_analysis():
                      'analysis_kind': prepared.kind if outcome.mode == 'model' else 'report_local_summary',
                      **({'report_details': outcome.report_details, 'analysis_partial': outcome.partial}
                         if outcome.report_details else {}),
+                     **({'report_visual': auto_visual} if auto_visual else {}),
+                     **({'followup_questions': auto_followups} if auto_followups else {}),
                      'retrieval_mode': knowledge_mode,
                      'knowledge_notice': report_knowledge_notice(prepared.sources, prepared.audit, used_ids)},
                     ensure_ascii=False)))
@@ -5030,12 +5081,25 @@ def grounded_chat_reply(question, history, evidence, *, stream_sender=None):
                 or longitudinal_issue(text, evidence.get('指标', ()))
                 or trend_claim_issue(text, evidence.get('指标', ()), evidence.get('指标变化计算', ())))
 
+    is_longterm = bool(evidence.get('指标变化计算') or evidence.get('本次资料覆盖与缺项'))
+    mode_guidance = (
+        '这是一次【长期健康分析】：请先用 2–3 句给出阶段性核心总结（目前整体处于什么状态、最值得关注的趋势变化是什么），'
+        '再分短小节讲清「关键指标跨时点变化（逐项明确检测日期，区分旧数据与最新状态，绝不把历史结果当成现状）」、'
+        '「用药与风险因素关联（严格区分用药计划与实际服药、自述与核验）」；'
+        '若档案中已有可靠的 Lp(a) 历史检测结果，优先沿用其检测日期、数值与原始单位（区分 mg/dL 与 nmol/L，严禁使用固定换算系数自行换算）结合家族史与其他危险因素解释，除非有明确临床理由否则不机械建议复查 Lp(a)；'
+        '最后用 `### 下一步建议` 给出最多 3 条具体、个体化的行动建议。'
+        if is_longterm else
+        '这是一次【日常健康问答】：请采用 ChatGPT 式自然对话，第一句话直接正面回答用户的核心问题（是什么 / 严不严重 / 为什么 / 怎么办），'
+        '不必强套体检报告模板；专业术语仅在第一次出现时用大白话简短解释，后续直接简称。'
+    )
     system = (
-        '你是小康，用清晰自然的中文帮助用户看懂健康数据，解释可能因素及不确定性，给出相关的生活方式、复查或就医方向。'
-        '直接回应用户这次说的话。遇到普通问候时简短自然地回应，避免反复自我介绍或列出固定功能清单。'
+        '你是小康，一位专业、耐心、善于把复杂医学问题讲透的健康助手，用清晰自然的中文帮助用户看懂健康数据与问题。'
+        + mode_guidance +
+        '遇到普通问候时简短自然地回应，避免反复自我介绍或列出固定功能清单。'
+        '表达上控制在每个普通段落 2–4 行，一段只讲一个主要观点，善用简短要点列表，避免大段密集文字；'
+        '多用自然交流过渡（如「最值得留意的是…」「为什么会这样？」「目前还不能仅凭这次记录确定…」），避免「综上所述，本次受检者存在…」「根据以上数据综合研判…」等生硬套话，不要在同一回答中反复重复相同数值、风险提示或免责声明。'
         '只用本次档案中的客观记录说明当前成员的结果。沿用后端给出的比较差值、变化比例和计划完成率。'
         '测量场景、来源或方法不匹配时分别说明读数。recorded_values 只支持报告读数对照，不构成趋势。'
-        '普通健康咨询请直接回答核心问题，不必强套完整体检报告模板；先给结论再展开必要分析，避免反复复述问题、单位、参考区间或套话免责声明。'
         '若参考了已授权的个人病史、家族史、实际用药、历史指标或健康记忆，须明确说明参考了哪些个人资料及如何影响分析；未提供或未授权的资料须明确边界。'
         '严格依据证据中的「资料使用边界」区分「资料不存在」「本轮未授权」「未检索到相关记录」：若证据中已提供历史指标、结构化健康事实或实际用药，必须充分利用并引用，严禁声称用户未提供这些数据；若某类资料标注为「本轮未授权」，须说明未授权而非声称资料不存在。'
         '给出的健康记忆是用户陈述，用药计划不代表实际服药。遇到紧急危险信号及时提醒就医。'
@@ -5268,8 +5332,39 @@ _CONTINUATION_HINT = re.compile(
 )
 _CONVERSATION_REPORT_FOLLOWUP = re.compile(
     r'报告|体检|化验|参考范围|参考区间|为什么|为何|怎么会|什么原因|什么意思|值得关注|还有哪些|'
-    r'分析|解读|建议|控制|改善|注意|饮食|运动|吃药|用药|复查|医院|就医|严重|正常|担心|怎么办|怎么降|怎么调|刚才|刚刚|前面|先帮我|不想去'
+    r'分析|解读|建议|控制|改善|注意|饮食|运动|吃药|用药|服药|服用|他汀|降脂|降糖|降压|二甲双胍|感冒药|抗生素|保肝|护肝|饮酒|达标|安全|副作用|风险|家族史|病史|心梗|脑卒中|糖尿病|高血压|脂肪肝|贫血|感染|受检者|'
+    r'LDL|Lp\(a\)|ApoB|ALT|AST|GGT|ALP|TBIL|ALB|CK-?MB|非HDL|WBC|NEUT|HGB|RBC|PLT|FBG|HbA1c|TG|'
+    r'白细胞|中性粒细胞|血红蛋白|红细胞|血小板|肝功能|转氨酶|胆红素|白蛋白|血糖|空腹|糖化|甘油三酯|'
+    r'偏高|偏低|异常|复查|医院|就医|严重|正常|担心|怎么办|怎么降|怎么调|下一步|补充|刚才|刚刚|前面|先帮我|不想去',
+    re.I,
 )
+_REPORT_FOLLOWUP_CLINICAL_CUE = re.compile(
+    r'报告|体检|化验|受检者|风险|他汀|降脂|降糖|降压|用药|服药|服用|吃药|停药|补充|家族史|既往|病史|'
+    r'达标|安全|副作用|偏高|偏低|异常|正常|复查|就医|分析|解读|建议|结合|下一步|'
+    r'LDL|Lp\(a\)|ApoB|ALT|AST|GGT|TBIL|ALB|CK|WBC|NEUT|HGB|PLT|FBG|HbA1c|TG|'
+    r'白细胞|中性粒细胞|血红蛋白|血小板|肝功|胆红素|白蛋白|血糖|糖化|甘油三酯|糖尿病|高血压|脂肪肝|贫血|感冒|感染|饮酒',
+    re.I,
+)
+
+
+def conversation_linked_report_ids(db, conversation, member_id):
+    """Return report IDs from the most recent non-receipt report-linked message in THIS conversation for THIS member."""
+    if not conversation:
+        return []
+    linked_message = db.scalar(
+        select(MessageMetadata.message_id)
+        .join(ConversationMessage, ConversationMessage.message_id == MessageMetadata.message_id)
+        .join(AssistantMessage, AssistantMessage.id == MessageMetadata.message_id)
+        .where(
+            ConversationMessage.conversation_id == conversation.id,
+            AssistantMessage.member_id == member_id,
+            MessageMetadata.report_id.is_not(None),
+            or_(AssistantMessage.mode.is_(None), AssistantMessage.mode.not_in(UPLOAD_RECEIPT_MODES)),
+        )
+        .order_by(MessageMetadata.message_id.desc())
+        .limit(1)
+    )
+    return message_report_ids(db, linked_message) if linked_message else []
 
 
 def is_conversation_continuation(question, conversation, *, memory_request, upload_help, pasted_report):
@@ -5307,26 +5402,19 @@ def resolve_conversation_report_context(db, account, member_id, conversation, qu
         if len(available) == len(focus_ids):
             report_context = [available[identifier] for identifier in focus_ids]
             conversation_bound_report = bool(report_context)
-    elif not upload_help and not pasted_report and not memory_request and not knowledge_only and not synthesis_request and not (expected_count and expected_count > 1) and (
+    elif not upload_help and not pasted_report and not memory_request and not synthesis_request and not (expected_count and expected_count > 1) and (
             report_requested or re.search(r'刚上传|(?:上次|最近|最新)(?:的|一次|一份|那份|那次)*[的]?(?:报告|体检|检查|化验)', question)
             or conversation and not re.search(r'计划|打卡', question) and (
                 re.match(r'这(?:份|项|行|个)|那(?:份|项|行|个)|上面|第[一二三四五六七八九十\d]+项|还要|还需要', question)
                 or _CONVERSATION_REPORT_FOLLOWUP.search(question)
+                or (not knowledge_only and bool(conversation_linked_report_ids(db, conversation, member_id)))
             )):
         report_query = select(Report, ReportArchive).join(ReportArchive).where(
             Report.member_id == member_id, ReportArchive.ocr_status == "done", ~Report.id.in_(select(ReportTrash.report_id))
         )
         select_latest = re.search(r'(?:上次|最近|最新)(?:的|一次|一份|那份|那次)*[的]?(?:报告|体检|检查|化验)', question)
         if conversation and not select_latest:
-            linked_message = db.scalar(select(MessageMetadata.message_id).join(
-                ConversationMessage, ConversationMessage.message_id == MessageMetadata.message_id
-            ).join(
-                AssistantMessage, AssistantMessage.id == MessageMetadata.message_id
-            ).where(ConversationMessage.conversation_id == conversation.id,
-                    MessageMetadata.report_id.is_not(None),
-                    or_(AssistantMessage.mode.is_(None), AssistantMessage.mode.not_in(UPLOAD_RECEIPT_MODES)))
-                .order_by(MessageMetadata.message_id.desc()).limit(1))
-            linked_ids = message_report_ids(db, linked_message) if linked_message else []
+            linked_ids = conversation_linked_report_ids(db, conversation, member_id)
             report_query = report_query.where(Report.id.in_(linked_ids))
             linked_rows = {report.id: (report, archive) for report, archive in db.execute(report_query)}
             if linked_ids and len(linked_rows) == len(linked_ids):
@@ -5334,7 +5422,7 @@ def resolve_conversation_report_context(db, account, member_id, conversation, qu
                 conversation_bound_report = True
             elif linked_ids:
                 missing_linked = True
-        elif report_requested or select_latest:
+        elif (report_requested or select_latest) and not knowledge_only:
             report_context = list(db.execute(report_query.order_by(ReportArchive.report_date.desc(), Report.id.desc()).limit(1)))
             if report_context:
                 conversation_bound_report = True
@@ -5840,8 +5928,15 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     explicit_ids = body.report_ids or ([body.report_id] if body.report_id else [])
     if len(set(explicit_ids)) != len(explicit_ids) or (body.report_id and body.report_ids and body.report_id not in body.report_ids):
         raise HTTPException(422, '请选择不重复的报告')
+    bound_conv_report_ids = conversation_linked_report_ids(db, conversation, member_id) if conversation else []
+    report_followup_supplement = bool(
+        (explicit_ids or bound_conv_report_ids) and _REPORT_FOLLOWUP_CLINICAL_CUE.search(question)
+    )
     proposal = proposed_memory(question) if not explicit_ids else None
-    family_statement = not explicit_ids and not proposal and memory_foundation.family_health_statement(question)
+    family_statement = (
+        not explicit_ids and not proposal and not report_followup_supplement
+        and memory_foundation.family_health_statement(question)
+    )
     named_profile_query = member.relation in ('父亲', '爸爸', '母亲', '妈妈') and bool(re.search(r'自己的|本人|(?:爸|妈|父亲|母亲)的档案', question))
     relatives = memory_foundation.family_history_readback(question) if not explicit_ids and not proposal and not family_statement and not named_profile_query else None
     family_readback = relatives is not None
@@ -5887,8 +5982,9 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
     followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
     continuation = is_conversation_continuation(
-        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report)
-    previous = assistant_history(db, account.id, member_id, limit=6, conversation_id=conversation.id) if continuation else []
+        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report
+    ) or bool(conversation and (explicit_ids or bound_conv_report_ids) and not memory_request and not upload_help and not pasted_report)
+    previous = assistant_history(db, account.id, member_id, limit=12, conversation_id=conversation.id) if continuation else []
     superseded_sources = superseded_memory_messages(db, member_id, {row.id for row in previous if row.role == 'user'},
                                                    include_candidates=True)
     previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
@@ -5952,8 +6048,8 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     report_context = []
     explicit_report_request = not upload_help and not pasted_report and explicit_report_analysis_intent(question)
     synthesis_request = is_comprehensive_synthesis_intent(
-        question, has_explicit_reports=bool(explicit_ids), upload_help=upload_help,
-        pasted_report=bool(pasted_report), memory_request=memory_request)
+        question, has_explicit_reports=bool(explicit_ids), has_bound_report=bool(bound_conv_report_ids),
+        upload_help=upload_help, pasted_report=bool(pasted_report), memory_request=memory_request)
     if synthesis_request and body.model_destination:
         explicit_report_request = False
     report_requested = explicit_report_request or bool(followup_intent)
@@ -6110,18 +6206,75 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
             and (not key or not model or body.model_destination != base_url)):
         raise HTTPException(409, '模型服务配置已变化，请重新核对发送对象')
     if body.model_destination:
-        scoped_previous = previous_user_messages
-        if report_context and prepared and not prepared.subject_verified:
-            report_floor = (db.scalar(
-                select(func.min(MessageReport.message_id)).join(
-                    ConversationMessage, ConversationMessage.message_id == MessageReport.message_id
-                ).where(ConversationMessage.conversation_id == conversation.id,
-                        MessageReport.report_id.in_(report_ids))
-            ) if conversation and report_ids else None)
-            scoped_previous = [row for row in previous_user_messages
-                               if report_floor is not None and row.id >= report_floor]
-        history = [{'role': 'user', 'content': redact_text(row.content[:400], identity_values)}
-                   for row in scoped_previous]
+        if report_context and prepared:
+            # Multi-turn report session: inherit prior user supplements (up to 6 turns) + concise prior assistant summary,
+            # strictly bounded to >= report_floor when subject is unverified to guarantee zero cross-subject leakage,
+            # and strictly excluding prior turns bound to disjoint reports (e.g. old REPORT-001 AI replies) when history is not requested.
+            selected_report_set = set(report_ids)
+            report_floor = None
+            if not prepared.subject_verified and conversation and report_ids:
+                report_floor = db.scalar(
+                    select(func.min(MessageReport.message_id)).join(
+                        ConversationMessage, ConversationMessage.message_id == MessageReport.message_id
+                    ).where(ConversationMessage.conversation_id == conversation.id,
+                            MessageReport.report_id.in_(report_ids))
+                )
+            prior_bound_reports = {}
+            if previous and selected_report_set and not body.include_report_history:
+                prev_ids = [row.id for row in previous]
+                for msg_id, rep_id in db.execute(
+                    select(MessageReport.message_id, MessageReport.report_id).where(MessageReport.message_id.in_(prev_ids))
+                ):
+                    prior_bound_reports.setdefault(msg_id, set()).add(rep_id)
+                for msg_id, raw_sources in db.execute(
+                    select(MessageKnowledge.message_id, MessageKnowledge.sources).where(MessageKnowledge.message_id.in_(prev_ids))
+                ):
+                    try:
+                        parsed_sources = json.loads(raw_sources) if raw_sources else {}
+                    except Exception:
+                        parsed_sources = {}
+                    if isinstance(parsed_sources, dict):
+                        for rep_id in parsed_sources.get('reports') or ():
+                            if isinstance(rep_id, int):
+                                prior_bound_reports.setdefault(msg_id, set()).add(rep_id)
+            session_turns = []
+            for row in previous:
+                if row.id in superseded_sources:
+                    continue
+                if report_floor is not None and row.id < report_floor:
+                    continue
+                bound_ids = prior_bound_reports.get(row.id)
+                if bound_ids and selected_report_set and bound_ids.isdisjoint(selected_report_set):
+                    continue
+                if row.role == 'user':
+                    if row.content.startswith('上传报告') or requests_local_only(row.content):
+                        continue
+                    session_turns.append({'role': 'user', 'content': redact_text(row.content[:800], identity_values)})
+                elif row.role == 'assistant' and row.mode == 'model' and row.content.strip():
+                    clean_hist = re.sub(
+                        r'\n+(?:核验说明：[^\n]*|部分临床解释未完成交叉核验[^\n]*|>\s*(?:当前仍基于本份未核对报告作答|状态：)[^\n]*|本次仅解读所提供的报告。[^\n]*)',
+                        '',
+                        row.content,
+                    ).strip()
+                    if clean_hist:
+                        session_turns.append({'role': 'assistant', 'content': redact_text(clean_hist[:900], identity_values)})
+            history = session_turns[-6:]
+        else:
+            scoped_previous = previous_user_messages
+            history = [{'role': 'user', 'content': redact_text(row.content[:400], identity_values)}
+                       for row in scoped_previous]
+    # 5B P0: Parse & merge structured report-session subject supplements deterministically
+    # (strictly bounded by report_floor when unverified; detects Scenario D mutual-exclusion conflicts).
+    session_supplement = None
+    if report_context and prepared:
+        prior_user_texts = [t['content'] for t in history if t.get('role') == 'user']
+        session_supplement = supplement_parser.merge_session_supplements(
+            prior_user_texts,
+            current_question=question,
+            current_supplement=body.followup_supplement,
+        )
+        if session_supplement.get('has_any'):
+            prepared.context['本会话受检者结构化补充信息'] = session_supplement
     background_dependencies = {}
     if history:
         background_dependencies['previous_user_messages'] = [row.id for row in previous_user_messages]
@@ -6200,6 +6353,7 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
     plan_used = (not report_context and plan_question and bool(member_plans)
                  or bool(background.get('用药计划') or background.get('健康计划及执行'))
                  or bool(prepared and prepared.require_supervise))
+    chat_longterm_calcs = []
     if upload_help:
         answer = REPORT_UPLOAD_HELP
     elif pasted_report:
@@ -6244,7 +6398,12 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
             answer += '\n\n每次最多分析 6 份，请分批选择。'
         mode = "report_selection"
     elif report_context and not memory_request:
-        if body.model_destination and (explicit_ids or conversation_bound_report):
+        if session_supplement and session_supplement.get('has_current_conflict'):
+            rep_date = (prepared.context.get('当前报告') or {}).get('报告日期') or ''
+            answer = supplement_parser.format_conflict_clarification(session_supplement, report_date=rep_date)
+            mode = 'clarify'
+            evidence_reports = tuple(report.id for report, _ in report_context)
+        elif body.model_destination and (explicit_ids or conversation_bound_report):
             outcome = run_report_analysis(db, account, member, report_context, prepared,
                 destination=body.model_destination, history=history, stream_sender=stream_sender, confirmed_only=questioned_at)
             answer, mode = outcome.text, outcome.mode
@@ -6263,8 +6422,10 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
         evidence_reports = tuple(dict.fromkeys(row['report_id'] for row in indicators if row['report_id']))
         reading_fields = ('id', 'report_id', 'code', 'name', 'value', 'unit', 'date', 'condition', 'reference_low',
                           'reference_high', 'finding', 'evidence_type', 'status')
+        raw_longterm_calcs = comparison_calculations({'同一成员的相关历史指标': indicators})
+        chat_longterm_calcs = raw_longterm_calcs
         calculations = [{**calculation, 'from': calculation['from']['id'], 'to': calculation['to']['id']}
-                        for calculation in comparison_calculations({'同一成员的相关历史指标': indicators})]
+                        for calculation in raw_longterm_calcs]
         evidence = {'指标': [{**{field: row[field] for field in reading_fields},
                              **({'检测方案': clinical_applicability.protocol_label(row) or 'unknown'}
                                 if row['code'] in clinical_applicability.GLUCOSE_CODES else {})} for row in indicators],
@@ -6418,7 +6579,16 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
             background=actual_bg,
             followup_count=len(history),
         )
-    if kb_items or evidence_reports or knowledge_queried or memory_dependencies or background_dependencies or fact_sources or outbound_manifest:
+    chat_visual = None
+    if mode == 'model' and not (outcome and outcome.failure):
+        if prepared:
+            chat_visual = build_report_visual(prepared)
+        elif chat_longterm_calcs or synthesis_request:
+            chat_visual = build_longterm_visual(
+                indicators, chat_longterm_calcs, background, synthesis_request=synthesis_request,
+            )
+    chat_followups = build_followup_questions(prepared) if (prepared and mode == 'model' and not (outcome and outcome.failure)) else None
+    if kb_items or evidence_reports or knowledge_queried or memory_dependencies or background_dependencies or fact_sources or outbound_manifest or chat_visual:
         db.add(MessageKnowledge(message_id=pair[1].id, sources=json.dumps(
             {'knowledge': kb_items, 'reports': evidence_reports, 'knowledge_queried': knowledge_queried,
              'retrieval_mode': knowledge.retrieval_mode(), 'knowledge_notice': knowledge_notice,
@@ -6432,6 +6602,8 @@ def answer_assistant(member_id, body, db, account, *, stream_sender=None):
              **({'analysis_kind': prepared.kind if mode == 'model' else 'report_local_summary'} if prepared else {}),
              **({'report_details': outcome.report_details, 'analysis_partial': outcome.partial}
                 if outcome and outcome.report_details else {}),
+             **({'report_visual': chat_visual} if chat_visual else {}),
+             **({'followup_questions': chat_followups} if chat_followups else {}),
              **({'evidence_origin': 'pasted_report'} if pasted_report else {})}, ensure_ascii=False)))
     if outcome and outcome.failure:
         db.add(ReportAnalysisFailure(message_id=pair[1].id, stage=outcome.failure, trace_id=outcome.trace_id))
@@ -7317,8 +7489,15 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
     explicit_ids = list(dict.fromkeys(body.report_ids or ()))
     conversation = (get_conversation(db, account.id, member.id, body.conversation_id)
                     if body.conversation_id is not None else None)
+    bound_conv_report_ids = conversation_linked_report_ids(db, conversation, member.id) if conversation else []
+    report_followup_supplement = bool(
+        (explicit_ids or bound_conv_report_ids) and _REPORT_FOLLOWUP_CLINICAL_CUE.search(question)
+    )
     proposal = proposed_memory(question) if not explicit_ids else None
-    family_statement = not explicit_ids and not proposal and memory_foundation.family_health_statement(question)
+    family_statement = (
+        not explicit_ids and not proposal and not report_followup_supplement
+        and memory_foundation.family_health_statement(question)
+    )
     named_profile_query = member.relation in ('父亲', '爸爸', '母亲', '妈妈') and bool(re.search(r'自己的|本人|(?:爸|妈|父亲|母亲)的档案', question))
     relatives = (memory_foundation.family_history_readback(question)
                  if not explicit_ids and not proposal and not family_statement and not named_profile_query else None)
@@ -7328,8 +7507,9 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
     pasted_report = pasted_report_evidence(question) if not explicit_ids and not memory_request and not upload_help else None
     followup_intent = report_followup_intent(question) if not memory_request and not upload_help and not pasted_report else None
     continuation = is_conversation_continuation(
-        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report)
-    previous = assistant_history(db, account.id, member.id, limit=6, conversation_id=conversation.id) if continuation else []
+        question, conversation, memory_request=memory_request, upload_help=upload_help, pasted_report=pasted_report
+    ) or bool(conversation and (explicit_ids or bound_conv_report_ids) and not memory_request and not upload_help and not pasted_report)
+    previous = assistant_history(db, account.id, member.id, limit=12, conversation_id=conversation.id) if continuation else []
     superseded_sources = superseded_memory_messages(db, member.id, {row.id for row in previous if row.role == 'user'},
                                                    include_candidates=True)
     previous_user_messages = [row for row in previous if row.role == 'user' and row.id not in superseded_sources
@@ -7345,8 +7525,8 @@ def build_outbound_chat_preview(db, account, member, body: memory_foundation.Con
                       and not followup_intent and not upload_help)
     explicit_report_request = not upload_help and not pasted_report and explicit_report_analysis_intent(question)
     synthesis_request = is_comprehensive_synthesis_intent(
-        question, has_explicit_reports=bool(explicit_ids), upload_help=upload_help,
-        pasted_report=bool(pasted_report), memory_request=memory_request)
+        question, has_explicit_reports=bool(explicit_ids), has_bound_report=bool(bound_conv_report_ids),
+        upload_help=upload_help, pasted_report=bool(pasted_report), memory_request=memory_request)
     if synthesis_request and configured:
         explicit_report_request = False
     report_requested = explicit_report_request or bool(followup_intent)

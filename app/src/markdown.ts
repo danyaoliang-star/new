@@ -138,8 +138,10 @@ export function inlineMarkdown(text: string, depth = 0, citation?: CitationRende
   const nodes: VNodeChild[] = []
   let last = 0
   for (const match of text.matchAll(pattern)) {
+    if (match.index! < last) continue
     if (match.index! > last) nodes.push(text.slice(last, match.index))
     const token = match[0]
+    let end = match.index! + token.length
     if (token === '\n') {
       nodes.push(h('br'))
     } else if (token.startsWith('`')) {
@@ -162,13 +164,20 @@ export function inlineMarkdown(text: string, depth = 0, citation?: CitationRende
           ? h('a', { href: link[2], target: '_blank', rel: 'noopener noreferrer' }, link[1])
           : link[1])
       } else {
-        nodes.push(...renderCitationGroup(token.slice(1, -1), citation))
+        const citeNodes = renderCitationGroup(token.slice(1, -1), citation)
+        const trailingPunct = text[end] && /^[。，；！？、）)】.,;!?]/.test(text[end]!) ? text[end]! : ''
+        if (citeNodes.length && trailingPunct) {
+          nodes.push(h('span', { class: 'md-cite-keep' }, [...citeNodes, trailingPunct]))
+          end += 1
+        } else {
+          nodes.push(...citeNodes)
+        }
       }
     } else {
       const strong = token.startsWith('**') || token.startsWith('__')
       nodes.push(h(strong ? 'strong' : 'em', inlineMarkdown(token.slice(strong ? 2 : 1, strong ? -2 : -1), depth + 1, citation)))
     }
-    last = match.index! + token.length
+    last = end
   }
   if (last < text.length) nodes.push(text.slice(last))
   return nodes
@@ -274,9 +283,19 @@ export function markdownBlocks(source: string, citation?: CitationRenderer): VNo
       nodes.push(h('div', { class: 'markdown-table-wrap' }, [
         h('table', { class: 'markdown-table' }, [
           h('thead', [h('tr', headers.map(cell => h('th', inlineMarkdown(cell, 0, citation))))]),
-          h('tbody', rows.map(row => h('tr', headers.map((_, idx) =>
-            h('td', inlineMarkdown(row[idx] || '', 0, citation)),
-          )))),
+          h('tbody', rows.map(row => h('tr', headers.map((_, idx) => {
+            const raw = (row[idx] || '').trim()
+            if (/^(?:正常|整体正常|正常范围内)$/.test(raw)) {
+              return h('td', [h('span', { class: 'md-status-pill is-ok' }, raw)])
+            }
+            if (/^(?:偏高|升高|高于参考|异常|偏低|降低|低于参考)$/.test(raw)) {
+              return h('td', [h('span', { class: 'md-status-pill is-danger' }, raw)])
+            }
+            if (/^(?:接近上限|接近下限|临界偏高|临界偏低|临界)$/.test(raw)) {
+              return h('td', [h('span', { class: 'md-status-pill is-warn' }, raw)])
+            }
+            return h('td', inlineMarkdown(raw, 0, citation))
+          })))),
         ]),
       ]))
       continue

@@ -120,13 +120,33 @@ def is_full_report_interpretation(question, *, report_count=1, default_question=
     return False
 
 
-def is_comprehensive_synthesis_intent(question, *, has_explicit_reports=False, upload_help=False,
-                                      pasted_report=False, memory_request=False):
-    """Detect multi-source personalized synthesis requests (reports + history + meds + memory)."""
+_CURRENT_REPORT_FOLLOWUP_REF = re.compile(
+    r'(?:结合|根据|对照|围绕)(?:这|本|刚才|上面|该)(?:份|张|次)?(?:体检|检查|检验|化验)?报告'
+    r'|关于本份报告受检者的补充情况'
+)
+_MULTI_DATE_SYNTHESIS = re.compile(
+    r'(?:之前|以前|历史|历次|过往|近[几两三]次|前[几两三]次|多次|两次|两份|这两份|上次和这次|去年和今年).{0,14}(?:报告|体检|化验|检查|记录|指标|结果)'
+    r'|\d{4}\s*年.{0,12}(?:和|与|对比|比).{0,12}\d{4}\s*年'
+    r'|(?:血脂|肝功能|血糖|血压|肾功能|血常规|甲状腺|指标).{0,10}(?:变化|趋势|走势|波动)'
+)
+
+
+def is_comprehensive_synthesis_intent(question, *, has_explicit_reports=False, has_bound_report=False,
+                                      upload_help=False, pasted_report=False, memory_request=False):
+    """Detect multi-source personalized synthesis requests (reports + history + meds + memory).
+
+    When the conversation already has a bound single report (or the user explicitly refers to
+    "这份/本份体检报告" without asking for multi-date/historical trends), keep it in the
+    report follow-up pipeline so the current report's metrics and evidence are inherited.
+    """
     if has_explicit_reports or upload_help or pasted_report or memory_request:
         return False
     text = (question or '').strip()
     if not text or _PURE_METRIC_LOOKUP.fullmatch(text):
+        return False
+    if _CURRENT_REPORT_FOLLOWUP_REF.search(text) and not _MULTI_DATE_SYNTHESIS.search(text):
+        return False
+    if has_bound_report and not _MULTI_DATE_SYNTHESIS.search(text):
         return False
     return bool(_SYNTHESIS_SOURCE.search(text) and _SYNTHESIS_ACTION.search(text))
 

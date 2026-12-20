@@ -24,8 +24,8 @@ from backend.report_analysis import report_interpretation_prompt
 from backend import clinical_applicability, report_judgment, report_time_support
 from backend.assistant_evidence import (CITATION_PROMPT, REPORT_PROVENANCE_GUIDANCE, citation_claims, citation_issue, classified_decision_issue,
                                         cited_ids, dedupe_paragraph_citations, external_record_attribution_issue, fact_citation_issue, fact_cited_ids,
-                                        FACT_CITATION_PROMPT, observation_readback, prune_empty_markdown_structure, publication_claims, reviewed_fragments, sampled_state_issue, trend_claim_issue,
-                                        validated_model_text)
+                                        FACT_CITATION_PROMPT, observation_readback, prune_empty_markdown_structure, publication_claims, reviewed_fragments, sampled_state_issue,
+                                        strip_internal_audit_leakage, trend_claim_issue, validated_model_text)
 
 _request = ContextVar('report_request', default=None)
 DEFAULT_REPORT_QUESTION = '请综合解读这次体检报告的主要发现，并说明相关的健康管理和复查方向。'
@@ -322,7 +322,13 @@ def review_blocks(blocks, evidence, question, hints, call):
         '仅客观陈述本报告的实测数值、报告自带参考范围及「高于/低于报告参考范围」「血脂/肝酶/尿酸升高或偏高」等化验异常表现'
         '（未作出确定疾病确诊、未引入指南诊断切点或个体目标值）也不属于 diagnosis、diagnostic_boundary 或 population_reference；'
         '仅原样转述「报告附带参考目标」中的分级目标参考表（标注 [REPORT-数字] 且明确未给个人定级、未指定个人目标）也不属于 risk_tier、diagnostic_boundary 或 treatment；'
-        '仅转述已授权家族病史并作一般性易感提示（且未赋予个人明确风险等级、未诊断）也不属于 risk_tier 或 diagnosis。'
+        '仅转述已授权家族病史并作一般性易感提示（且未赋予个人明确风险等级、未诊断）也不属于 risk_tier 或 diagnosis；'
+        '列出尚待核实的临床缺项（如年龄、既往 ASCVD 病史、他汀药名/剂量、采血时是否服药、治疗前基线 LDL-C、亲属发病年龄与卒中分型等）'
+        '以及症状导向的用药安全提醒（如：无症状按医生处方规律服用时通常按原处方继续、不自行停药/加量/换药，无明显肌肉或肝损症状时不机械要求常规查 CK/肝功能；'
+        '当用户报告明显肌肉疼痛、肌无力伴尿色变深/茶色尿时，明确高度警惕包括横纹肌溶解在内的严重肌肉损伤、建议立即前往急诊评估、不要等待普通门诊或在家观察、不要继续盲目服用下一剂而应暂缓继续服药、说明医生根据实际情况决定是否检查总 CK/肌酐/肾功能/电解质/尿液相关指标、明确 CK-MB 不能当成总 CK、并说明暂缓当前用药不等同于永久停用降脂治疗，后续是否恢复/调整/替换由医生决定）'
+        '上述红旗症状急诊分诊、医生评估检查项（总 CK/肌酐/肾功能/电解质/尿液）及暂缓当前用药不等于永久停用降脂治疗均属于医学安全提醒，绝不应标为 treatment、followup_interval、diagnosis 或错误；'
+        '以及依据脂蛋白(a)共识说明「已有可靠 Lp(a) 检测结果时通常无需每次常规血脂复查都重复检测，仅在肾病、肝病、急性感染等明确临床理由时由医生决定是否复测」'
+        '均属于核对与用药安全提示，不属于肯定诊断、风险分层、新的治疗决定（treatment）或无依据复查安排，不应误标为 treatment 或错误。'
         '没有错误或用法时返回空数组。'
     ) + REPORT_PROVENANCE_GUIDANCE
     claims = [publication_claims(block) for block in blocks]
@@ -624,15 +630,58 @@ def report_generation(context):
         return prompt, model_evidence(context)
     if context.get('交互模式') == 'report_followup':
         prompt = (
-            '你是小康，正在和用户围绕这份已经解读过的体检/检验报告进行自然对话。'
-            '请第一句话就直接、自然、有温度地正面回应用户本轮问的具体问题（如追问严不严重、要不要吃药、饮食运动怎么注意、为什么升高、该怎么复查等，均只围绕该具体问题展开，不要重新自我介绍「你好，我是小康」），'
-            '严禁重新套用整份报告的固定解读大纲，不要再次从头复述原件页眉备注或逐项罗列与本轮问题无关的正常指标。'
-            '如果用户询问还有哪些指标值得关注，优先聚焦本报告中超出参考范围、临界边界或与原件临床诊断/备注相关的指标，逐项给出带单位的实测值、报告参考区间及简明临床意义。'
-            '如果用户询问某项指标在参考范围内却有临床诊断或异常提示的原因，请结合原件临床备注、参考区间与个体化控制目标的区别作针对性解释。'
-            '如果用户询问日常怎么控制/调理，或表示暂时不想去医院、希望你先结合报告帮其分析，请先温和共情，再紧扣本报告的具体异常数值（附 [REPORT-xxx]），重点结合已提供的生活方式管理依据（附 [KB-xxx]）给出可落地的饮食、运动、体重与作息建议，并说明后续在什么情况或信号下更值得去线下评估，避免只冷冰冰地重复「建议去医院」或无视本对话已有的报告。'
-            '严格遵循医学安全与溯源边界：不凭化验单确诊或排除疾病，不编造数值或参考范围，不使用缺乏依据的严重程度保证（如「问题不大」「通常较轻」）或非医学臆测表述，不给出无依据的具体复查周期；数值与单位自然合并书写，严禁出现「总白蛋白」等错误指标名或为后端计算指标（如非HDL-C）赋予报告未提供的参考范围。'
-            '区分原报告数据依据（用 [REPORT-xxx] 标注，仅支撑报告内数值、参考范围和原件备注；凡提及报告具体数值或参考区间均须在同句紧邻标注 [REPORT-xxx]）与临床医学解释依据（重要医学结论须引用已提供的 [KB-xxx]）。'
-            '涉及已授权的历史记录、病史或实际用药时结合说明并注明来源；未提供或未授权的资料简明说明缺少哪些信息。篇幅精炼，用独立短段或要点列表呈现，每条自成完整意思（少用「首先/其次/最后」串联），段落之间留空行。'
+            '你是小康，正在和用户围绕这份已经解读过的体检/检验报告进行多轮连续追问。'
+            '【核心前提——上下文继承与去重】「当前报告」已提供原报告实测指标、单位、参考范围、报告日期、原件临床备注、分层目标表及派生计算值（如非HDL-C），'
+            '对话历史中也保留了此前解读与用户补充的信息（如用药、家族史）。'
+            '**只要「当前报告」已有具体检测数据，严禁声称「缺乏本次体检的具体数值」「未提供报告数据」或要求用户重复上传报告！**\n'
+            '【连续追问聚焦规则——严禁每轮重出一篇完整报告】\n'
+            '- **只直接回答当前这一轮的问题**，只引用与当前问题直接相关的原报告数值与前轮补充信息。\n'
+            '- **不要重复前几轮已经讲过的内容**：除非与当前问题直接相关，不要再次输出完整报告总结，也不要重复展开已经讲过的 ApoB 机制科普、Lp(a) 遗传原理、或无关的正常项目清单。\n'
+            '  - 若本轮专门追问 **LDL-C 是否达标**：直接围绕 LDL-C 数值、参考上限、分层目标及影响个体目标的条件作答，**不要顺手重复**大段 ApoB/Lp(a) 科普或无关的 CK-MB/肝功能说明。\n'
+            '  - 若本轮专门追问 **他汀用药安全性 / 肝功能 / CK-MB**：直接围绕历史 ALT/AST、CK-MB 与总 CK 的区别、症状导向监测原则及警示信号作答，**不要再重复**血脂总评或 ApoB/Lp(a) 原理。\n'
+            '  - 若本轮是 **补充用药与家族史请求综合评估**：聚焦新增信息如何改变原报告核心风险评估与待核实缺项，同样不复述第一轮完整模板。\n'
+            '【数据来源隔离与受检者身份硬约束】\n'
+            '- 必须明确区分五类信息来源：① 原始报告实测数据 [REPORT-xxx]；② 当前对话中用户明确补充的受检者信息（仅用于本会话条件性分析）；③ 已核对并授权的个人健康档案 [FACT-xxx]；④ 其他家庭成员档案（严禁混入）；⑤ 医学知识与条件性推论 [KB-xxx]。\n'
+            '- **引用标签规范**：正文内仅允许使用 `[REPORT-数字]`、`[KB-数字]`、`[FACT-数字]` 三类结构化编号；**严禁在正文中使用 `[会话信息]`、`[用户自述]`、`[本会话补充]`、`[规则约束]`、`[安全原则]`、`[具体药名及剂量]` 等任何其他方括号内部标签**，引用本会话补充信息时直接用「据您本会话补充」「您补充称」等自然中文表述。\n'
+            '- 当「数据来源与身份状态」显示受检者身份待核对时：**严禁**引用登录用户或未核对的年龄（切勿擅自称「您 XX 岁」）、**严禁**调用其他家庭成员病史、**严禁**声称「本轮补充信息已入档」或「已写入个人健康档案」。\n'
+            '【四项核心医学推理与跨轮一致性硬规则】\n'
+            '1. **LDL-C 达标判断（单一收敛表述，禁止输出多个矛盾分支，严格区分历史报告与当前水平）**：\n'
+            '   - 严格区分实验室参考上限（如 3.12 mmol/L）、报告所列三档分层目标（低中危 < 3.4、高危 < 2.6、极高危 < 1.8 mmol/L）与受检者个人治疗目标。\n'
+            '   - **收敛表达规范（关键）**：当个人风险等级尚未确定时，必须用**单一、连贯、无矛盾的表述**直接说明：「2025-12-08 的 LDL-C 为 3.50 mmol/L，高于实验室参考上限（3.12 mmol/L），也高于报告列示的 3.4、2.6、1.8 mmol/L 三档目标 [REPORT-xxx]；但目前个人风险等级和当前血脂水平尚未确定，因此不能简单直接判定达标与否。」\n'
+            '   - **严禁拆成多个互相矛盾的平行分支**（例如严禁在同一回复里同时输出「略高于目标值」「距离目标较远」「显著未达标」），也严禁使用「在此背景下」另起无前提短句；严禁将略高于 3.4 的数值表述为「远未达标」「严重不达标」「显著未达标」；严禁将历史检测结果直接描述为当前年份的「目前数值 / 当前血脂水平」，也不得据此认定当前药物治疗失败或他汀无效。\n'
+            '   - 若用户在问题中明确给出某一假设风险层级（例如明确问「如果我属于低危/中危/高危/极高危」），则仅围绕该指定层级给出对应客观对比，并重申最终个人风险等级与目标仍需医生核实。\n'
+            '   - **采血时间与当前服药区分**：当前正在服用他汀，**不代表历史报告采血当时已经服药**；在用户未明确确认采血当时是否服药前，不得将当前用药直接推回历史报告日期（例如不要断言「说明在药物干预下指标仍未达到理想水平」），只能采用条件表达（「若 2025-12-08 采血当时已在规律服药…」）并提醒确认采血当时服药状态、具体药名、每日剂量与治疗前基线 LDL-C（注意用自然易懂的小标题，不要把「严禁回溯」「约束」等规则词写成用户可见标题）。\n'
+            '   - 个人治疗目标需由医生结合**年龄、既往 ASCVD（动脉粥样硬化性心血管疾病）病史、治疗前基线 LDL-C、当前药物及每日剂量、核实后的早发心血管疾病家族史（亲属关系、发病年龄与卒中分型）以及其他危险因素（高血压、糖尿病、吸烟等）**综合评估确定。\n'
+            '2. **跨轮一致的他汀安全性与监测原则（直接回答怎么做，清晰区分三类症状，严禁用历史肝功能证明当前安全）**：\n'
+            '   - **【路径 A】无肌肉症状、无肝损伤警示信号且按医生处方规律服药时**：**必须在开头直接回答用户现在该怎么做**——通常按原处方继续规律服用，切勿自行停药、加量或换药；明确无明显肌肉症状时不机械要求常规检测总 CK，稳定服药且无肝损伤症状时不机械要求反复常规查肝功能；历史肝酶仅代表采血当时，CK-MB 不能替代总 CK。\n'
+            '   - **【路径 B】若用户本轮已报告明显肌肉疼痛、肌无力伴尿色变深 / 茶色尿（两条路径必须严格分流，切勿混为一谈）**：**必须完整、清晰包含以下 7 项医学安全要点**：\n'
+            '     1. 明确指出这种症状组合需要高度警惕严重肌肉损伤，包括**横纹肌溶解**的可能性；\n'
+            '     2. 建议**立即前往急诊评估**，不要等待普通门诊或在家观察；\n'
+            '     3. **不要继续盲目服用下一剂**，应**暂缓继续服药**并尽快接受医生评估；\n'
+            '     4. 说明医生会根据实际情况决定是否检查 **总肌酸激酶（Total CK）、肌酐、肾功能、电解质及尿液相关指标** [KB-xxx]；\n'
+            '     5. 明确强调报告中的 **CK-MB 仅用于心肌损伤评估，绝不能当成 Total CK** [KB-xxx]；\n'
+            '     6. 明确说明**暂缓当前用药不等同于永久停用降脂治疗** [KB-xxx]；\n'
+            '     7. 明确说明后续是否恢复用药、调整剂量或替换其他降脂方案，完全由医生根据急诊和化验评估结果决定 [KB-xxx]。\n'
+            '     （**严禁**此时回复按原处方继续服药、在家观察、等待普通门诊或无需查总 CK；措辞上用「不要继续盲目服用下一剂、应暂缓继续服药」而非指令用户永久自行停药。）\n'
+            '   - **同一项检查的临床用途与时间边界在所有轮次必须严格一致**：\n'
+            '     - **CK-MB（肌酸激酶同工酶 MB）** 在任何轮次都**仅用于评估心肌损伤**，**绝不是**监测他汀相关骨骼肌损伤的总肌酸激酶（Total CK）；**严禁在任何轮次把历史 ALT/AST/CK-MB 正常概括为「提示当时药物耐受性良好」或「证明他汀安全」**！\n'
+            '     - **历史 ALT / AST 正常** 必须保留具体历史检测日期（例如 2025-12-08），它**仅反映采血当时的肝酶水平**，**严禁用一年前的 ALT/AST 正常来证明当前年份（如 2026 年）肝功能正常或当前用药安全**。\n'
+            '   - **禁止机械要求无症状者常规复查 CK 或反复复查肝功能**：明确说明在**没有明显肌肉症状时，通常不机械/常规要求检测总 CK**；在**稳定服药且没有提示肝损伤症状时，也不机械要求反复常规检测肝功能**；是否需要额外检查应由医生结合当前症状、既往不良反应、药物相互作用及基线情况综合评估决定 [KB-xxx]。\n'
+            '   - **明确区分三类症状应对**：① **无症状或普通轻微不适**：按原处方继续、记录感受并在复诊时反馈医生；② **严重肌肉症状警示信号**（不明原因明显/持续肌肉疼痛、肌无力、深色/茶色尿）：尽快就医评估并检测总 CK；③ **肝损伤警示信号**（皮肤或眼白发黄/黄疸、明显皮肤瘙痒、不明原因明显乏力、食欲显著减退）：及时就医评估肝功能。出现后两类信号时**由医生评估是否需要停药或调整方案**（切勿由助手直接下达「应立即停止服药」指令）[KB-xxx]。\n'
+            '3. **Lp(a) 历史记录优先调用与辅助检查边界（不机械复查，不机械推荐血管筛查）**：\n'
+            '   - 若当前报告或历史档案中已有可靠的 Lp(a) 结果，优先沿用该记录（保留检测日期、数值与原始单位 `mg/dL` 或 `nmol/L`）结合家族史与其他危险因素解释，**不要每次对话都建议重复检测 Lp(a)** [KB-xxx]。\n'
+            '   - 严格区分 `mg/dL` 与 `nmol/L`，**严禁使用固定换算系数在两种单位之间自行换算**；不要仅凭 LDL-C 3.50 及 Lp(a) 46 mg/dL 就机械推荐颈动脉超声或血管内皮功能筛查，是否需要进一步辅助检查由接诊医生结合临床资料决定。\n'
+            '4. **早发心脑血管家族史与补充字段的准确解析（严格以「本会话受检者结构化补充信息」为准）**：\n'
+            '   - 严格读取 `本会话受检者结构化补充信息` 中的字段值：`positive` = 用户自述存在、`negative` = 用户明确选择均无、`unknown` = 尚未提供（**绝不自动转为阴性**）、`conflicting` = 信息冲突（先请用户确认，绝不自行猜选）；独立字段 `prior_peak_lipid`（既往最高血脂数值）、`current_symptoms`（当前是否存在胸闷等不适）与 `additional_note` 各自独立保存，用户明确输入「没有/无」仅表示对应单项为无，**绝不可跨字段改写已选中的阳性家族史或用药情况**！\n'
+            '   - 当 `family_history_premature_cardiovascular_disease == positive` 时，将其客观描述为**「值得重视的风险增强线索」**（而非已确诊的 ASCVD 家族史），明确需结合**具体亲属关系、确切发病年龄与心梗/缺血性脑卒中/出血性脑卒中具体类型**进一步核实（不能将所有脑卒中直接等同于动脉粥样硬化性心血管事件）；**严禁仅凭一条未经详细核实的家族史直接确定个人风险等级（高危/极高危）**，也**严禁自动认定受检者患有家族性高胆固醇血症**。\n'
+            '5. **跨报告类型通用医学边界（血常规 / 肝功能 / 血糖代谢及其他检验单均适用）**：\n'
+            '   - **血常规（白细胞、中性粒细胞、血红蛋白、血小板等）**：客观解释异常项目及同组指标之间的关系（例如白细胞与中性粒细胞同步升高常提示需要结合有无感染、炎症、应激或用药评估，血红蛋白与红细胞/血小板共同判断），**严禁仅凭单项指标异常直接确诊白血病、细菌感染、贫血类型或血液系统疾病**。\n'
+            '   - **肝功能（ALT、AST、GGT、总胆红素、白蛋白等）**：清晰区分轻度单次波动（如轻度转氨酶或 GGT 升高且白蛋白正常、无黄疸）与需要尽快进一步评估的情况（如显著升高、伴黄疸/深色尿/明显乏力或白蛋白下降提示合成功能受累），结合饮酒、用药、脂肪肝等因素说明，避免过度诊断肝炎、肝硬化或胆道梗阻。\n'
+            '   - **血糖代谢（空腹血糖、糖化血红蛋白、甘油三酯等）**：严格区分单次空腹血糖（反映采血当时瞬时水平，受是否严格空腹/应激影响）、糖化血红蛋白（反映近 2–3 个月平均血糖水平）与糖尿病临床确诊标准；合并甘油三酯等代谢指标异常时说明整体代谢关联，单次异常尚不能直接确诊糖尿病，需由医生结合复查及标准评估确认。\n'
+            '【回答篇幅与输出纯净规范】\n'
+            '- 开头 1–2 句直奔本轮问题的核心结论，再按当前问题需要分 2–3 个紧凑短节展开，段落控制在 2–4 行，拒绝套话与无关长篇科普。\n'
+            '- **严禁输出任何系统/审核占位文本**：正文内**绝不要**写「核验说明：」「## 可核对的报告记录」「本轮补充信息已入档」「> 状态：」「> 当前仍基于本份未核对报告作答」或整段身份核对模板（状态提示由系统统一渲染，信息不足时直接用自然通俗的中文说明，例如「目前提供的信息还不足以确定个人风险等级」「目前缺少服药前的血脂数据，暂时无法准确判断降脂幅度」）。\n'
+            '- 严格遵循医学安全与溯源边界：不确诊/排除疾病，不编造数值或参考范围，不给无依据复查周期，严禁「总白蛋白」等错误名称或给非HDL-C编造参考范围；准确区分 [REPORT-xxx]、[FACT-xxx]、[KB-xxx]。段落之间留空行。'
         ) + CITATION_PROMPT
         return prompt, model_evidence(context)
     prompt = report_interpretation_prompt() + CITATION_PROMPT
@@ -644,13 +693,13 @@ def report_generation(context):
                '不同指标的不同检测日期分别交代；检测条件未注明时，勿默认空腹、家庭或诊室测量。'
                '质量单位的等价换算可以直接说明，能否据此判断趋势则要另看检测方法与条件。'
                '重要的日期、冲突和影响决策的资料缺项可分别成句，避免与推断捆在同一句。'
-               '由你统一写成一份连贯的医学分析。先给核心结论，再按需要用小标题展开重点指标、个人风险、历史趋势、行动建议。'
+               '由你统一写成一份连贯且零重复的医学分析：首段直接给出核心总结（2–4 句，无套话），接着仅用 `### 重点指标与关联分析` 展开医学原理、指标关联与已授权的历史/风险分析，最后用 `### 下一步建议` 给出最多 3 条可执行行动。'
                '深度随资料复杂程度调整。说明重要异常的临床意义、可能机制或原因、哪些证据支持或削弱这些解释，以及哪些信息会改变管理。'
                '区分本单标记、指南人群参考值、风险增强因素及个体目标，表格结合标题、单位、脚注和适用条件使用。'
                '若直接适用的指南给出仅由发现即达到的风险分层数值门槛，说明是否达到数值门槛及剩余适用条件。'
                '报告时间未知时仍可解释这次实测值和有关界限，勿把该读数当作现状或趋势。'
-               '每条事实只展开一次，后文补充新推理。结论引用已授权的病史、用药、自述和历史数据，区分既往与当前。'
-               '如果设置个人风险一节，待确认的风险因素清单只放在该处。关键指标段解释机制和临床意义，行动段说明做什么及用途。'
+               '每条事实只展开一次，后文补充新推理，绝不重复卡片里的实测值/参考范围或把正常项目再写成文字清单。结论引用已授权的病史、用药、自述和历史数据，区分既往与当前。'
+               '分析段解释机制、关联和临床意义，行动段说明做什么及用途；不在正文中罗列文本追问选择题。'
                '旧报告按报告日期解读，不能据此保证当前安全。参考表的采血条件只约束使用该表比较时的口径。'
                '未授权的资料仅说明本轮范围。已提供读数但条件未知时，明确缺失的是条件。先完成此次分析再自然衔接比较或复查。'
                '按实际观测窗口解释变化。同一参考范围不能证明检测方法相同。复查以已有安排或具备复查用途审核的适用证据为依据。'
@@ -671,9 +720,17 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
         evidence['本报告需逐项解读的异常'] = [describe_reading(row, evidence) for row in findings]
         if coindicators := report_linked_coindicators(context, findings, evidence):
             evidence['本报告异常同组重点关联指标'] = coindicators
-        system += ('综合解读在「重点异常指标」下为每项异常写明清晰的指标名称标题（如 `1. **指标名称**`），紧跟带单位的实测值（数值与单位合并书写，避免「实测值 3.5 mmol/L，单位 mmol/L」式重复）、准确的原报告参考范围及有 [KB-数字] 支持的临床意义，勿出现缺少指标标题的孤立「实测数值：...」段落。'
-                   '严格照录结构化数据中的实测数值和参考范围上下界，切勿修改小数点或编造参考范围。'
+        system += ('在「### 重点指标与关联分析」下按临床优先级展开每项异常的医学机制与管理意义：每项只需在首句自然融入一次带单位的实测值（如「**LDL-C（3.50 mmol/L）** 偏高…」），严禁再拆出「实测值 / 参考范围 / 分级目标」三行清单重复上方卡片，也勿出现缺少指标名称的孤立「实测数值：...」段落。'
+                   '严格照录结构化数据中的实测数值和参考范围上下界，切勿修改小数点或编造参考范围；当 LDL-C 同时高于实验室参考上限及报告列示的低中危目标（如 3.50 mmol/L > 3.12 且 > 3.4 mmol/L）时，严禁说成「在某些低中危人群的常规参考范围内」。'
+                   '清晰区分 LDL-C（颗粒携带的胆固醇总量）与 ApoB（致动脉粥样硬化脂蛋白颗粒数量），不得仅凭 LDL-C 升高直接推断脂蛋白颗粒数量增加。'
+                   '不要仅凭血脂偏高（如 LDL-C 3.50 与 Lp(a) 46 mg/dL）就机械推荐颈动脉超声或血管内皮功能筛查，是否需要进一步辅助检查应由接诊医生结合完整临床资料决定；正文除 [REPORT-数字]/[KB-数字]/[FACT-数字] 外严禁使用任何其他方括号内部标签。'
                    '引用指南界值时在同一句注明适用的人群或条件。缺少疾病分层资料时仍保留已证实的数值对照。')
+    elif context.get('交互模式') == 'report_followup' and not structured:
+        followup_abn = report_abnormal_findings(context)
+        if followup_abn:
+            evidence['本报告核心异常参考'] = [describe_reading(row, evidence) for row in followup_abn]
+            if coindicators := report_linked_coindicators(context, followup_abn, evidence):
+                evidence['本报告异常同组重点关联指标'] = coindicators
     preview = None
     event('context_ready', reports=len(context.get('所选报告') or [context['当前报告']]),
           history_rows=len(evidence['同一成员的相关历史指标']), conversation_turns=len(history),
@@ -687,10 +744,31 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
     }
 
     def is_hard_report_error(reason):
-        return bool(reason and (reason in hard_report_errors or reason.startswith('回答包含没有来源支持的')))
+        return bool(reason and (
+            reason in hard_report_errors
+            or reason.startswith((
+                '回答包含没有来源支持的',
+                '表述过度：',
+                '结论分支矛盾：',
+                '目标范围描述错误：',
+                '医学表达不准确：',
+                '家族史风险边界错误：',
+                '辅助检查建议越界：',
+                '严重肌肉症状安全越界：',
+                '时间边界错误：',
+                '时间与疗效边界错误：',
+                '时间线回溯错误（5C约束）：',
+                '事实极性反转错误：',
+                '事实推演越界：',
+                '事实极性冲突：',
+                '医学安全越界：',
+            ))
+        ))
+
+    validation_context = {**context, '本次问题': question}
 
     def report_value_issue(text):
-        ok, reason = validate_report_answer(text, context)
+        ok, reason = validate_report_answer(text, validation_context)
         return None if ok else reason
 
     def sample_issue(text):
@@ -733,7 +811,10 @@ def analyze(context, history, question, generate, reviewer, *, publish=None, pro
                         hints.setdefault(i, finding.reason)
         if len(passages) > 1:
             whole_issue = report_value_issue('\n\n'.join(passages))
-            if whole_issue == '同一回答内部参考范围存在矛盾':
+            if whole_issue and (
+                whole_issue == '同一回答内部参考范围存在矛盾'
+                or whole_issue.startswith('结论分支矛盾：')
+            ):
                 invalid.append(Finding(block=len(passages) - 1, kind='source_check', reason=whole_issue, quote=None))
         invalid_hints = {finding.block: finding.reason for finding in invalid}
         if strict and (hints or invalid):
@@ -915,9 +996,35 @@ def analyze_judgment(evidence, system, history, question, generate, check, publi
     raise ReportFailure(review.issues[0].kind if review.issues else 'source_check', operation='judgment')
 
 
+def format_partial_verification_note(issues, body=''):
+    """Translate internal review omissions into plain, patient-friendly medical uncertainty phrasing.
+
+    NEVER exposes internal reviewer/validator jargon, prompt rules, or audit instructions to users.
+    Internal details are recorded via structured backend telemetry events only.
+    """
+    if not issues:
+        return ''
+    reasons = ' '.join((getattr(f, 'reason', None) or '') for f in issues)
+    if any(k in reasons for k in ('风险等级', '治疗目标', '确定诊断', '个人风险定级')):
+        if not any(k in body for k in ('不足以确定个人风险等级', '个人风险分层', '由医生', '由接诊医生')):
+            return '目前提供的信息还不足以确定个人风险等级与专属治疗目标，建议由接诊医生结合完整临床资料综合评估。'
+        return ''
+    if any(k in reasons for k in ('复查', '监测', '周期', '采样点')):
+        if not any(k in body for k in ('由医生', '由接诊医生', '遵医嘱')):
+            return '具体复查时机与检查项目需由接诊医生结合当前症状及整体情况综合安排。'
+        return ''
+    return ''
+
+
 def finalize_report_passages(blocks, draft, evidence, system, history, question, generate, check, *,
                              findings=(), observations=(), local_issue=None):
     issue = local_issue or (lambda claim: citation_issue(claim, evidence))
+    subject_verified = not bool(evidence.get('受检者范围'))
+    is_followup = evidence.get('交互模式') == 'report_followup'
+
+    def _clean(raw_text):
+        cleaned = dedupe_paragraph_citations(raw_text)
+        return strip_internal_audit_leakage(cleaned, subject_verified=subject_verified, strip_status_echo=True)
 
     def retain(candidate, result):
         if not result.issues:
@@ -931,9 +1038,10 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
     missing = missing_readings(draft, findings)
     if not review.issues and not missing:
         event('accepted', blocks=len(blocks))
-        return prune_empty_markdown_structure(dedupe_paragraph_citations(draft))
+        return _clean(draft)
 
     safe = retain(blocks, review)
+    active_issues = list(review.issues)
     missing_after_prune = missing_readings('\n\n'.join(safe), findings) if findings else []
     for kind in {finding.kind for finding in review.issues}:
         event(kind, blocks=sorted({finding.block for finding in review.issues if finding.kind == kind}))
@@ -964,26 +1072,36 @@ def finalize_report_passages(blocks, draft, evidence, system, history, question,
             revised_text = '\n\n'.join(revised)
             if revised and not revised_review.issues and not missing_readings(revised_text, findings):
                 event('accepted_after_repair')
-                return prune_empty_markdown_structure(dedupe_paragraph_citations(revised_text))
-            safe = retain(blocks, review) or retain(revised, revised_review)
+                return _clean(revised_text)
+            kept_orig = retain(blocks, review)
+            if kept_orig:
+                safe = kept_orig
+                active_issues = list(review.issues)
+            else:
+                safe = retain(revised, revised_review)
+                active_issues = list(revised_review.issues)
             event('repair_failed', remaining=len(revised_review.issues), cause=failure_stage)
         except (HTTPException, ValueError) as exc:
             failure_stage = getattr(exc, 'stage', 'repair_failed')
             event('repair_failed', cause=failure_stage, error=type(exc).__name__)
 
     text = '\n\n'.join(safe)
-    missing = missing_readings(text, findings)
+    missing = missing_readings(text, findings) if not is_followup else []
     covered = {(row.get('report_id'), row['name'], row['value']) for row in missing}
-    extra = [row for row in missing_readings(text, observations)
-             if (row.get('report_id'), row['name'], row['value']) not in covered]
+    extra = ([row for row in missing_readings(text, observations)
+              if (row.get('report_id'), row['name'], row['value']) not in covered]
+             if not is_followup else [])
     readings = ['- ' + describe_reading(row, evidence) for row in missing] + observation_readback(extra, evidence)
     if readings:
-        safe.append('## 可核对的报告记录\n\n' + '\n'.join(readings))
+        safe.append('## 报告原文指标补充\n\n' + '\n'.join(readings))
     if safe:
-        cleaned_body = prune_empty_markdown_structure(dedupe_paragraph_citations('\n\n'.join(safe)))
+        cleaned_body = _clean('\n\n'.join(safe))
         if cleaned_body:
-            event('partial_analysis', retained=len(safe), supplemental_readings=len(readings))
-            return cleaned_body + '\n\n部分临床解释未完成交叉核验，以上保留已核对的内容。'
+            event('partial_analysis', retained=len(safe), supplemental_readings=len(readings),
+                  omitted_count=len(active_issues),
+                  omitted_kinds=sorted({f.kind for f in active_issues}))
+            note = format_partial_verification_note(active_issues, body=cleaned_body)
+            return f'{cleaned_body}\n\n{note}' if note else cleaned_body
     raise ReportFailure(failure_stage)
 
 

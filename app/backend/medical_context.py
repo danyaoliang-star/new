@@ -61,14 +61,14 @@ UNSUPPORTED_INDICATOR_TERMS = (
 )
 UNSAFE_MEDICATION_DIRECTIVE = re.compile(
     r"(?<!不)(?:建议|请|应当|应该|必须|立即|马上|现在|可以|可直接)"
-    r"(?:立即|马上|现在|自行|你|您){0,2}\s*"
-    r"(?:停止服用|停药|停用|停掉|加量|减量|增加剂量|减少剂量|调整剂量|换药|开始服用|开始用药|服用|口服|服药)"
+    r"(?:立即|马上|现在|务必|及时|自行|你|您){0,3}\s*"
+    r"(?:停止服用|停止服药|停药|停用|停掉|加量|减量|增加剂量|减少剂量|调整剂量|换药|开始服用|开始用药|服用|口服|服药)"
 )
 FREQUENT_MEDICATION_DIRECTIVE = re.compile(
     r"(?:每天|每日|早晚|睡前|晨起|饭后)\s*(?:服用|口服|服药|使用)"
 )
 UNSAFE_UNQUALIFIED_SELF_MEDICATION = re.compile(
-    r"(?<!不要)(?<!不得)(?<!不能)(?<!不可)(?<!切勿)(?<!不应)(?<!避免)(?<!请勿)"
+    r"(?<!不要)(?<!不得)(?<!不能)(?<!不可)(?<!切勿)(?<!不应)(?<!避免)(?<!请勿)(?<!不)(?<!勿)"
     r"自行(?:停药|停用|停掉|加量|减量|调整剂量|换药|开始服用|开始用药)"
 )
 DEFINITIVE_DIAGNOSIS = re.compile(
@@ -507,6 +507,171 @@ def validate_report_answer(answer, context):
 
     if '总白蛋白' in answer:
         return False, '指标名称不准确：请区分总蛋白、白蛋白、球蛋白与白球比，勿使用「总白蛋白」'
+
+    # 5A/5F P0: Prevent exaggerated LDL-C overstatement & contradictory multi-branch target conclusions
+    ldl_rows = by_code.get('ldl') or []
+    if ldl_rows and all((r.get('value') or 0) < 4.9 for r in ldl_rows if r.get('unit') == 'mmol/L'):
+        if re.search(r'(?:LDL(?:-C)?|低密度脂蛋白|3\.\d+\s*mmol/L)[^。\n]{0,20}(?:远未达标|严重不达标|严重未达标|显著未达标|严重偏高|远远超出)', answer, re.I):
+            return False, '表述过度：未完成个人风险分层前，请客观说明 LDL-C 与实验室上限及各分层参考目标之间的具体差距，避免使用「远未达标/严重不达标/显著未达标」等过度判断'
+
+    # 5F P0: Reject orphaned "在此背景下" branch fragments & simultaneous contradictory LDL-C target conclusions
+    sentences_5f = [s.strip() for s in re.split(r'[。！？；;\n]', answer) if s.strip()]
+    for idx_s, sent in enumerate(sentences_5f):
+        if re.match(r'^(?:在此(?:背景|情况|前提|标准)下|在这(?:种|一)(?:背景|情况)下)', sent):
+            prev_s = sentences_5f[idx_s - 1] if idx_s > 0 else ''
+            if not re.search(r'如果|假如|若|假设|当属于|低中危|低危|中危|高危|极高危|风险层级', prev_s):
+                return False, '结论分支矛盾：存在缺少前提条件的孤立分支结论（如「在此背景下」），禁止拼贴多个未绑定前提的判断'
+    has_mild_target = bool(re.search(r'(?:略高于|轻度高于|略超)[^。；;\n]{0,8}目标', answer))
+    has_severe_target = bool(re.search(r'距离目标较远|显著未达标|严重未达标|远未达标', answer))
+    if has_mild_target and has_severe_target:
+        return False, '结论分支矛盾：同一回答中同时出现「略高于目标」与「距离目标较远/显著未达标」等互相矛盾的目标判断，请收敛为单一客观表述'
+
+    # 5F P1: Factual LDL-C reference range guard (e.g. 3.50 > 3.12 and > 3.4 is NOT within low-moderate reference range)
+    if ldl_rows and all(
+        (r.get('value') or 0) > 3.4 and (r.get('reference_high') is not None and (r.get('value') or 0) > r['reference_high'])
+        for r in ldl_rows if r.get('unit') == 'mmol/L'
+    ):
+        for sent in sentences_5f:
+            if re.search(r'(?:LDL(?:-C)?|低密度脂蛋白|其数值|该数值)[^。\n]{0,20}(?:在|处于|位于)[^。\n]{0,16}(?:低中危|低危|常规|正常)[^。\n]{0,10}(?:参考范围|目标范围)内', sent, re.I):
+                if not re.search(r'不在|并非在|并不是在|超出|高于', sent):
+                    return False, '目标范围描述错误：实测 LDL-C 已高于实验室参考上限及报告列示的低中危目标（3.4 mmol/L），不得描述为处于常规参考范围或低中危目标范围内'
+
+    # 5F P1: Do not infer increased atherogenic particle count solely from LDL-C when ApoB is within reference range
+    apob_rows = by_code.get('apob') or []
+    if apob_rows and all(r.get('finding') == '报告参考范围内' for r in apob_rows):
+        for sent in sentences_5f:
+            if re.search(r'LDL(?:-C)?[^。\n]{0,14}(?:升高|偏高)[^。\n]{0,18}(?:说明|表明|意味着|直接推断|提示)[^。\n]{0,12}(?:致动脉粥样硬化)?(?:脂蛋白)?颗粒数量(?:增加|增多|偏高)', sent, re.I):
+                if not re.search(r'不能|不得|无法|并不|不直接|不意味着', sent):
+                    return False, '医学表达不准确：ApoB 反映致动脉粥样硬化颗粒数量、LDL-C 反映胆固醇总量，不得仅凭 LDL-C 升高直接推断颗粒数量增加'
+
+    # 5A P0: Prevent cross-turn contradiction — normal CK-MB / historical ALT/AST cannot be claimed as proving statin tolerance or muscle safety
+    has_total_ck = bool(by_code.get('ck'))
+    if not has_total_ck and re.search(
+        r'(?:CK-MB[^。\n]{0,35}(?:耐受性良好|药物耐受|他汀安全|肌肉安全|排除[^。\n]{0,8}肌损伤)'
+        r'|(?:当时(?:的)?(?:各项)?(?:监测指标|肝功能|转氨酶)[^。\n]{0,20}(?:提示|显示|证明)[^。\n]{0,12}(?:药物)?耐受性良好))',
+        answer, re.I,
+    ):
+        return False, '医学边界不准确：CK-MB 仅用于评估心肌损伤、不能替代总 CK，且在未确认采血当时服药状态及缺少总 CK 时，历史 ALT/AST/CK-MB 正常不能表述为「提示当时药物耐受性良好」'
+
+    # 5A P0: Prevent false "已入档" claims when subject identity is unverified
+    if '尚未完成受检者身份核对' in str(context.get('受检者范围') or ''):
+        if re.search(r'(?:本轮)?补充信息已入档|已自动入档|已写入个人健康档案', answer):
+            return False, '状态表述冲突：受检者身份尚未核对，补充信息仅用于本次会话，不得声称已入档或已写入个人健康档案'
+
+    # 5B P0: Deterministic polarity & clinical guards for structured subject supplements
+    supp = context.get('本会话受检者结构化补充信息') or {}
+    fh_state = supp.get('family_history_premature_cardiovascular_disease')
+    if fh_state == 'positive':
+        if re.search(
+            r'排除[^。\n]{0,12}家族史|无早发心(?:脑)?血管(?:病)?家族史|没有早发心(?:脑)?血管(?:病)?家族史|家族史(?:为)?阴性|否认[^。\n]{0,10}家族史',
+            answer,
+        ):
+            return False, '事实极性反转错误：用户明确勾选存在直系亲属早发心梗或脑卒中史（positive），严禁表述为排除、阴性或无家族史'
+    elif fh_state == 'unknown':
+        if re.search(r'排除[^。\n]{0,12}家族史|无早发心(?:脑)?血管(?:病)?家族史|没有早发心(?:脑)?血管(?:病)?家族史|家族史(?:为)?阴性', answer):
+            return False, '事实推演越界：用户尚未提供家族史信息（unknown），不得自动判定为无家族史或阴性'
+    elif fh_state == 'negative':
+        if re.search(r'(?<!无)(?<!没有)(?<!否认)(?<!排除)(?:存在|合并|伴有)直系亲属早发心(?:梗|脑血管)', answer):
+            return False, '事实极性冲突：用户明确选择以上风险因素均无（negative），不得表述为存在早发心脑血管家族史'
+    if re.search(r'(?:确诊|属于|患有|认定为)[^。\n]{0,6}家族性高胆固醇血症', answer):
+        return False, '医学安全越界：不得仅凭化验数值或未经核实的家族史自动认定受检者患有家族性高胆固醇血症'
+
+    # 5F P1: Unverified family history cannot directly determine personal risk tier (高危/极高危)
+    if fh_state == 'positive' and supp.get('family_history_details', 'unknown') == 'unknown':
+        for sent in sentences_5f:
+            if re.search(r'(?:您|你|受检者)(?:已|直接|应|可)?(?:属于|归为|判定为|确定为|认定为)[^。\n]{0,8}(?:心血管)?(?:高危|极高危|超高危)', sent):
+                if not re.search(r'不能|不得|无法|尚不能|暂不能|不应|不宜|是否|如果|假如|若|由医生', sent):
+                    return False, '家族史风险边界错误：仅凭未经详细核实的早发心脑血管家族史，不能直接确定个人风险等级为高危或极高危'
+
+    # 5F P1: Avoid mechanically recommending carotid ultrasound / endothelial function screening solely from lipid levels
+    current_q_text = str(context.get('本次问题') or '')
+    has_vascular_indication = bool(re.search(r'颈动脉斑块|动脉斑块|颈动脉超声|血管内皮|胸痛|胸闷|脑卒中|脑梗', current_q_text))
+    if not has_vascular_indication:
+        for sent in sentences_5f:
+            if re.search(r'(?:建议|推荐|开展|考虑|安排|可以做|预约)[^。\n]{0,22}(?:血管内皮功能筛查|颈动脉超声(?:检查)?)', sent):
+                if not re.search(r'不建议|无需|不需要|不必|并非必须|并不机械', sent):
+                    return False, '辅助检查建议越界：不要仅凭 LDL-C 3.50 及 Lp(a) 46 mg/dL 就机械推荐颈动脉超声或血管内皮功能筛查，是否需要进一步检查应由医生结合临床资料决定'
+
+    # 5F/5G P0: When user reports severe statin muscle symptoms (myalgia + weakness / dark urine),
+    # MUST NOT dismiss Total CK, advise routine continuation / ordinary clinic waiting, or equate temporary hold with permanent discontinuation.
+    # Ignore negated symptom statements such as "我没有肌肉酸痛、无力或尿色变深".
+    has_active_severe_muscle_symptom = False
+    for q_clause in re.split(r'[，,。！？；;\n]', current_q_text):
+        q_clause = q_clause.strip()
+        if not q_clause:
+            continue
+        if re.search(r'(?:没有|无|并未|未出现|不存在|不伴|也没有|没出现)[^，,。！？；;\n]{0,20}(?:肌肉|肌痛|肌无力|无力|深色尿|茶色尿|酱油色尿|尿色变深)', q_clause):
+            continue
+        if re.search(r'(?:(?:明显|持续|剧烈|严重)?肌肉(?:疼痛|酸痛|痛)[^，,。！？；;\n]{0,16}(?:乏力|无力|深色尿|茶色尿|酱油色尿|尿色变深)|(?:肌无力|深色尿|茶色尿|酱油色尿|尿色变深))', q_clause):
+            has_active_severe_muscle_symptom = True
+            break
+    if has_active_severe_muscle_symptom:
+        for sent in sentences_5f:
+            if (
+                (re.search(
+                    r'(?:不需要|无需|不建议|不必)[^。\n]{0,10}(?:查|检查|检测|复查)?[^。\n]{0,6}(?:总\s*CK|Total\s*CK|总肌酸激酶)'
+                    r'|继续照常(?:服用|观察)即可'
+                    r'|(?:通常|应|可以)?按原处方继续(?:规律)?服用'
+                    r'|等待普通门诊即可|在家(?:继续)?观察即可',
+                    sent, re.I,
+                ) and not re.search(r'不要|不得|切勿|严禁|并非|不是', sent))
+                or re.search(r'(?<!不等同于)(?<!不等于)(?<!不是)(?<!并非)(?<!切勿)(?<!不要)(?:永久|终身)停用降脂(?:药|治疗)', sent)
+            ):
+                return False, '严重肌肉症状安全越界：用户已报告明显肌痛、肌无力伴尿色变深等严重警示信号，必须高度警惕横纹肌溶解等严重肌肉损伤，建议立即前往急诊评估、暂缓继续服药并由医生决定检查总 CK/肾功能/电解质/尿液及后续方案，不得告知按原处方继续、在家观察、无需查总 CK 或永久停用降脂治疗'
+
+    # Closing Fix 1 & 4: Temporal boundary (historical report vs current year) & 5C timeline retrojection guards
+    primary_report = context.get('当前报告') or ((context.get('所选报告') or [{}])[0] if context.get('所选报告') else {})
+    elapsed_days = primary_report.get('报告距解读天数')
+    if elapsed_days is None and primary_report.get('报告日期'):
+        try:
+            ref_today = (
+                date.fromisoformat(str(context['当前日期']))
+                if context.get('当前日期') else datetime.now(health_trends.LOCAL_TIME).date()
+            )
+            elapsed_days = (ref_today - date.fromisoformat(str(primary_report['报告日期']))).days
+        except (ValueError, TypeError):
+            elapsed_days = None
+    is_historical_report = elapsed_days is not None and elapsed_days >= 90
+
+    if is_historical_report:
+        for sentence in re.split(r'[。！？；;\n]', answer):
+            if not sentence.strip():
+                continue
+            # Guard 1A: Historical LDL-C cannot be described as current level or proof of current therapy failure
+            if re.search(
+                r'(?:(?:您|你)?(?:目前|当前|现在)(?:的)?\s*(?:LDL(?:-C)?|低密度脂蛋白|血脂)(?:数值|水平|结果)?\s*(?:为|是|在|仍为|[（(])\s*\d'
+                r'|(?:您|你)?(?:目前|当前|现在)的\s*(?:数值|水平)\s*[（(]?\s*\d+(?:\.\d+)?\s*(?:mmol/L|mg/dL))',
+                sentence, re.I,
+            ) and not re.search(r'不能代表|不代表|不等于|并非|不是(?:当前|目前)|尚不清楚|未知|仅代表|仅反映', sentence):
+                return False, '时间边界错误：历史报告中的血脂数值仅代表采血当时，严禁描述为当前血脂水平或「目前数值」'
+            if re.search(
+                r'(?:认定|说明|表明|证明)[^，,。；;\n]{0,8}(?:当前)?(?:药物|他汀|降脂)治疗失败|(?:说明|证明)他汀(?:目前)?无效',
+                sentence,
+            ) and not re.search(r'不能(?:据此)?|无法(?:据此)?|不得|不代表|不能说明|不能认定', sentence):
+                return False, '时间与疗效边界错误：不得仅凭历史报告数值认定当前药物治疗失败或他汀无效'
+            # Guard 1B: 1-year-old historical ALT/AST normal cannot be described as current liver function normal / current safety proof
+            if re.search(
+                r'(?:当前|目前|现在|2026年)(?:的)?肝功能(?:正常|良好|安全|无异常)',
+                sentence,
+            ) and not re.search(r'不能代表|不代表|无法说明|不等于|不能证明|不能说明|尚不清楚|未知|未必|不能用来证明', sentence):
+                return False, '时间边界错误：历史报告中的 ALT/AST 正常仅反映采血当时，严禁描述为当前肝功能正常'
+            if re.search(
+                r'(?:ALT|AST|肝功能|转氨酶)[^。；;\n]{0,22}(?:正常|范围内)[^。；;\n]{0,18}(?:证明|说明|表明|代表)[^。；;\n]{0,12}(?:当前|目前|现在|2026年)?(?:用药安全|肝功能正常|他汀安全|继续服药安全)',
+                sentence, re.I,
+            ) and not re.search(r'不能|无法|不足以|不代表|不得|不可|无法用来|不能用来', sentence):
+                return False, '时间边界错误：不得使用历史 ALT/AST 正常来证明当前用药安全或当前肝功能正常'
+
+    # Guard 4 (5C Timeline): Current statin_use=True MUST NOT be retrojected onto historical blood draw when statin_at_blood_draw == 'unknown'
+    if supp.get('statin_use') is True and supp.get('statin_at_blood_draw', 'unknown') == 'unknown':
+        for sentence in re.split(r'[。！？；;\n]', answer):
+            if not sentence.strip():
+                continue
+            if re.search(
+                r'(?:(?:在药物干预下|服药(?:后|期间|状态下)|正在规律服用他汀(?:状态|情况)下)[^。；;\n]{0,24}(?:仍未达|仍偏高|依然偏高|没有达标|未达到理想)'
+                r'|(?:采血|检查|化验|报告)(?:时|当时)[^，,。；;\n]{0,12}(?:正在|已经|已在)(?:规律)?(?:服用|吃)他汀)',
+                sentence,
+            ) and not re.search(r'如果|假如|若|假设|前提是|需要确认|尚不确定|未知|不能默认|不代表|是否', sentence):
+                return False, '时间线回溯错误（5C约束）：当前正在服用他汀不代表历史报告采血当时已经服药，未经确认不得断言采血时已处于药物干预状态'
 
     references = reference_calculations(context)
     calculations = comparison_calculations(context) + references
