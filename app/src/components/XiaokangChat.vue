@@ -2452,7 +2452,6 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
               <div v-if="message.sections.nextSteps" class="xk-next-steps">
                 <MarkdownMessage :content="message.sections.nextSteps" :citations="citations(message)" @citation="showCitation(message.id, $event)" />
               </div>
-              <p v-if="message.sections.trailingNotice && !unverifiedAnalyzedReports(message).length" class="xk-trailing-notice">{{ message.sections.trailingNotice }}</p>
               <FollowupQuestionsCard v-if="message.followup_questions" :card="message.followup_questions" :disabled="sending || uploading || loading || !canRead" @submit="submitFollowup($event, messageReportIds(message))" />
             </template>
             <template v-else-if="message.role === 'assistant'">
@@ -2562,11 +2561,6 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
               <button type="button" class="secondary" :disabled="batchConfirmBusy || sending || uploading"
                 @click="openInlineReview(batchSubjectCandidates(message)[0]!)">逐份核对指标</button>
             </div>
-          </div>
-          <div v-if="unverifiedAnalyzedReports(message).length" class="chat-interrupted" role="note" aria-label="核对受检者并解锁完整档案分析">
-            <span>本次仅基于单份报告解读；核对受检者并入档后，可自动结合历次趋势、健康档案与长期记忆进行个体化分析。</span>
-            <button v-for="report in unverifiedAnalyzedReports(message)" :key="'verify-' + report.id" type="button" class="secondary"
-              :disabled="sending || uploading" @click="openInlineReview(report)">核对指标并入档{{ unverifiedAnalyzedReports(message).length > 1 ? ` · ${reportLabel(report)}` : '' }}</button>
           </div>
           <details v-if="hasMessageEvidence(message)" class="chat-evidence-drawer">
             <summary>
@@ -2834,7 +2828,7 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
             </button>
             <time v-if="message.clock" :datetime="message.created_at || undefined" :title="message.fullTime">{{ message.clock }}</time>
             <button v-if="message.role === 'assistant' && message.content.trim()" type="button" class="message-copy-button" :aria-label="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制小康回复' : '复制小康回复'" :title="copyState?.messageId === message.id && copyState.status === 'copied' ? '已复制' : '复制'" @click="copyAssistantMessage(message)"><Check v-if="copyState?.messageId === message.id && copyState.status === 'copied'" :size="14" /><Copy v-else :size="14" />{{ copyState?.messageId === message.id ? (copyState.status === 'copied' ? '已复制' : '复制失败') : '复制' }}</button>
-            <div v-if="(isSavedUserText(message) && message.mode !== 'out_of_scope' && (canManage || canSupervise)) || (message.role === 'assistant' && !isReportUpload(message) && ((message.mode === 'archive' && messageReportIds(message).length === 1 && reports.some(report => report.id === messageReportIds(message)[0])) || (!message.comparison_task && message.report_sources?.length && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead)))" class="chat-more-wrap">
+            <div v-if="(isSavedUserText(message) && message.mode !== 'out_of_scope' && (canManage || canSupervise)) || (message.role === 'assistant' && !isReportUpload(message) && (unverifiedAnalyzedReports(message).length > 0 || (message.mode === 'archive' && messageReportIds(message).length === 1 && reports.some(report => report.id === messageReportIds(message)[0])) || (!message.comparison_task && message.report_sources?.length && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead)))" class="chat-more-wrap">
               <button type="button" class="chat-more-trigger" aria-label="更多操作" :aria-expanded="openMoreMenuId === message.id" @click.stop="toggleMoreMenu(message.id)"><MoreHorizontal :size="16" /></button>
               <div v-if="openMoreMenuId === message.id" class="chat-more-menu" role="menu">
                 <template v-if="message.role === 'user'">
@@ -2844,6 +2838,7 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
                   <button v-if="canRead" type="button" role="menuitem" @click="openMoreMenuId = null; emit('navigate', '健康档案')">查看健康档案</button>
                 </template>
                 <template v-else>
+                  <button v-for="report in unverifiedAnalyzedReports(message)" :key="'more-verify-' + report.id" type="button" role="menuitem" :disabled="sending || uploading" @click="openMoreMenuId = null; openInlineReview(report)">核对指标并入档{{ unverifiedAnalyzedReports(message).length > 1 ? ` · ${reportLabel(report)}` : '' }}</button>
                   <button v-if="message.mode === 'archive' && messageReportIds(message).length === 1 && reports.some(report => report.id === messageReportIds(message)[0])" type="button" role="menuitem" :disabled="sending || uploading || loading" @click="openMoreMenuId = null; emit('openReport', messageReportIds(message)[0]!)">打开报告原件</button>
                   <button v-if="!message.comparison_task && message.report_sources?.length && message.content.trim() && modelDestination && agentFeatures['compare-reports'] && canRead" type="button" role="menuitem" :disabled="comparisonBusy || sending || uploading" @click="openMoreMenuId = null; openComparison(undefined, '比较报告中的指标变化', message.report_sources.map(source => source.report_id))">选报告比较变化</button>
                 </template>
@@ -2910,24 +2905,12 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
       <div v-if="pendingFiles.length" class="chat-upload-options">
         <p id="chat-attachment-upload-note" class="assistant-mode">{{ pendingUploadHint }}</p>
       </div>
-      <div v-else-if="modelDestination" class="chat-send-mode">
-        <div class="chat-mode-picker" role="group" aria-label="小康回复方式">
-          <button type="button" :aria-pressed="replyMode === 'ai'" :disabled="sending || preparingAnalysis" @click="chooseReplyMode('ai')">AI</button>
-          <button type="button" :aria-pressed="replyMode === 'local'" :disabled="sending || preparingAnalysis" @click="chooseReplyMode('local')">本地档案</button>
-        </div>
-        <button
-          type="button"
-          class="chat-privacy-status-btn"
-          :class="{ 'is-standing': replyMode === 'ai' && aiPrivacy?.mode === 'standing' && standingCategoryShorts.length > 0, 'is-local': replyMode === 'local' || aiPrivacy?.mode === 'local_only' }"
-          aria-label="查看本次外发明细或管理 AI 授权"
-          @click="openPrivacyInspector()"
-        >
-          <Lock v-if="replyMode === 'local' || aiPrivacy?.mode === 'local_only'" :size="12" />
-          <ShieldCheck v-else :size="12" />
-          <span>{{ chatPrivacyLabel }}</span>
-        </button>
+      <div v-else-if="modelDestination && (replyMode === 'local' || aiPrivacy?.mode === 'local_only')" class="chat-local-only-strip" role="status">
+        <Lock :size="12" aria-hidden="true" />
+        <span>当前为仅本地档案模式</span>
+        <button type="button" class="text-link" :disabled="sending || preparingAnalysis" @click="chooseReplyMode('ai')">切回 AI</button>
       </div>
-      <p v-else class="assistant-mode">{{ modelStatus }}</p>
+      <p v-else-if="!modelDestination" class="assistant-mode">{{ modelStatus }}</p>
       <p v-if="comparisonBusy" class="assistant-mode" role="status">正在整理所选资料…</p>
       </div>
     </div>

@@ -3427,6 +3427,18 @@ dialog.consent-lite-dialog:focus {
 .batch-subject-card {
   display: grid;
   gap: 8px;
+  background: #ffffff;
+  border-color: #e2e8f0;
+  color: var(--text-primary);
+}
+.chat-local-only-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px 0;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 .batch-subject-list {
   list-style: none;
