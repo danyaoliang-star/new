@@ -1331,7 +1331,7 @@ def _renumber_markdown_headings(lines):
         # Entering a heading resets all deeper heading levels so subsections start at 1 again.
         for deeper in [lvl for lvl in counters if lvl > level]:
             del counters[deeper]
-        rest = hm.group('rest')
+        rest = re.sub(r'^(?:#{1,6}\s+)+', '', hm.group('rest'))
         am = _ARABIC_HEADING_NUM.match(rest)
         cm = _CN_HEADING_NUM.match(rest) if not am else None
         if am and 1 <= int(am.group('num')) <= 20:
@@ -1351,9 +1351,9 @@ def _renumber_markdown_headings(lines):
             cn_label = _CN_NUMERALS[state['count'] - 1] if state['count'] <= len(_CN_NUMERALS) else str(state['count'])
             out.append(f"{hm.group('lead')}{hm.group('hashes')}{hm.group('space')}{cn_label}{cm.group('sep')}{cm.group('title')}")
             continue
-        # Non-numbered heading at this level stays verbatim and closes any preceding numbered sequence at this level.
+        # Non-numbered heading at this level stays verbatim (minus any repeated ATX hashes) and closes any preceding numbered sequence.
         counters.pop(level, None)
-        out.append(line)
+        out.append(f"{hm.group('lead')}{hm.group('hashes')}{hm.group('space')}{rest}")
     return out
 
 

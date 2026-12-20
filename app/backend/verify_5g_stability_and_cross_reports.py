@@ -597,8 +597,9 @@ AST/ALT比值 | 0.46 |  | 0.8--1.5
         self.assertTrue(by_source1['△天冬氨酸氨基转移酶 | 35.52 | U/L | 15--40']['suggested'])
 
         by_source2 = {row['source']: row for row in c2}
-        self.assertEqual(by_source2['#前白蛋白 | 260.20 | mg/L | 200--430']['code'], '')
-        self.assertFalse(by_source2['#前白蛋白 | 260.20 | mg/L | 200--430']['suggested'])
+        # Prealbumin maps to dedicated `prealb` (NEVER pollutes `alb`!)
+        self.assertEqual(by_source2['#前白蛋白 | 260.20 | mg/L | 200--430']['code'], 'prealb')
+        self.assertTrue(by_source2['#前白蛋白 | 260.20 | mg/L | 200--430']['suggested'])
 
         by_source3 = {row['source']: row for row in c3}
         self.assertEqual(by_source3['AST/ALT比值 | 0.46 |  | 0.8--1.5']['code'], '')
@@ -1020,6 +1021,51 @@ AST/ALT比值 | 0.46 |  | 0.8--1.5
         # 6. All-normal report still returns None
         fq_norm = build_followup_questions(make_prepared(['【云端表格识别】\n△葡萄糖 | 4.82 | mmol/L | 3.9--6.1']))
         self.assertIsNone(fq_norm)
+
+    # Biochemistry catalog expansion (Total CK vs CK-MB isolation, Urea, K/Na/Cl, LDH, Prealbumin) + duplicate heading hash cleanup
+    def test_11_biochemistry_catalog_total_ck_electrolytes_urea_and_heading_cleanup(self):
+        from backend.indicator_catalog import candidate_fields
+
+        panel = """【云端表格识别】
+第 1 页
+△肌酸激酶 | 69.6 | U/L | 50--310
+肌酸激酶同工酶MB | 2.1 | ng/mL | 0--5.0
+△乳酸脱氢酶 | 150.00 | U/L | 120--250
+△钾 | 4.04 | mmol/L | 3.5--5.3
+△钠 | 140.90 | mmol/L | 137--147
+△氯 | 104.80 | mmol/L | 99--110
+△尿素 | 4.15 | mmol/L | 3.1--8.0
+#前白蛋白 | 260.20 | mg/L | 200--430
+△白蛋白 | 41.50 | g/L | 40--55
+磷酸肌酸激酶 | 201 | IU/L | 50--310
+"""
+        cands = candidate_fields(extract_indicators(panel))
+        by_src = {row['source']: row for row in cands}
+
+        # Strict Total CK vs CK-MB separation!
+        self.assertEqual(by_src['△肌酸激酶 | 69.6 | U/L | 50--310']['code'], 'ck')
+        self.assertTrue(by_src['△肌酸激酶 | 69.6 | U/L | 50--310']['suggested'])
+        self.assertEqual(by_src['磷酸肌酸激酶 | 201 | IU/L | 50--310']['code'], 'ck')
+        self.assertTrue(by_src['磷酸肌酸激酶 | 201 | IU/L | 50--310']['suggested'])
+        self.assertEqual(by_src['肌酸激酶同工酶MB | 2.1 | ng/mL | 0--5.0']['code'], 'ckmb')
+        self.assertTrue(by_src['肌酸激酶同工酶MB | 2.1 | ng/mL | 0--5.0']['suggested'])
+
+        # Electrolytes, Urea, LDH, and Prealbumin vs Albumin separation
+        self.assertEqual(by_src['△乳酸脱氢酶 | 150.00 | U/L | 120--250']['code'], 'ldh')
+        self.assertEqual(by_src['△钾 | 4.04 | mmol/L | 3.5--5.3']['code'], 'k')
+        self.assertEqual(by_src['△钠 | 140.90 | mmol/L | 137--147']['code'], 'na')
+        self.assertEqual(by_src['△氯 | 104.80 | mmol/L | 99--110']['code'], 'cl')
+        self.assertEqual(by_src['△尿素 | 4.15 | mmol/L | 3.1--8.0']['code'], 'urea')
+        self.assertEqual(by_src['#前白蛋白 | 260.20 | mg/L | 200--430']['code'], 'prealb')
+        self.assertEqual(by_src['△白蛋白 | 41.50 | g/L | 40--55']['code'], 'alb')
+        self.assertTrue(all(row['suggested'] for row in cands))
+
+        # Duplicate ATX heading hashes stripped cleanly
+        cleaned = prune_empty_markdown_structure('### ### 重点指标与关联分析\n\n谷丙转氨酶 77.1 IU/L。\n\n### ## 下一步建议\n\n1. 复查肝功。')
+        self.assertIn('### 重点指标与关联分析', cleaned)
+        self.assertNotIn('### ###', cleaned)
+        self.assertIn('### 下一步建议', cleaned)
+        self.assertNotIn('### ##', cleaned)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,9 @@ const props = defineProps<{ reports: MedicalReport[]; memberId: number }>()
 const emit = defineEmits<{ open: [report: MedicalReport] }>()
 const missingPreviews = ref(new Set<number>())
 watch(() => props.memberId, () => missingPreviews.value.clear())
+function hasPreview(report: MedicalReport) {
+  return report.mime.startsWith('image/') || report.mime === 'application/pdf'
+}
 function preview(report: MedicalReport) {
   const resource = report.mime.startsWith('image/') ? 'file' : 'thumbnail'
   return `/api/v1/members/${props.memberId}/reports/${report.id}/${resource}`
@@ -20,7 +23,7 @@ function preview(report: MedicalReport) {
     <div class="record-report-grid">
       <button v-for="report in reports" :key="report.id" class="record-report-card" @click="emit('open', report)">
         <div class="record-report-preview">
-          <img v-if="!missingPreviews.has(report.id)" :src="preview(report)" :alt="reportTitle(report) + '预览'" loading="lazy" @error="missingPreviews.add(report.id)">
+          <img v-if="hasPreview(report) && !missingPreviews.has(report.id)" :src="preview(report)" :alt="reportTitle(report) + '预览'" loading="lazy" @error="missingPreviews.add(report.id)">
           <span v-else class="record-report-placeholder"><FileText :size="32" />点击查看原件</span>
           <span v-if="report.mime === 'application/pdf'" class="record-report-type">PDF</span>
         </div>

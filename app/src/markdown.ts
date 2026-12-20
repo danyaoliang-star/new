@@ -263,10 +263,13 @@ export function markdownBlocks(source: string, citation?: CitationRenderer): VNo
       continue
     }
 
-    // Heading
-    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line)
+    // Heading (strip accidental repeated ATX hashes such as "### ### 标题")
+    const heading = /^\s*(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line)
     if (heading) {
-      nodes.push(h(`h${heading[1]!.length}`, inlineMarkdown(heading[2]!, 0, citation)))
+      const headingText = heading[2]!.replace(/^(?:#{1,6}\s+)+/, '').trim()
+      if (headingText) {
+        nodes.push(h(`h${heading[1]!.length}`, inlineMarkdown(headingText, 0, citation)))
+      }
       i++
       continue
     }

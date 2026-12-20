@@ -26,6 +26,7 @@ CATALOG = {
     'ggt': {'name': '谷氨酰转肽酶', 'unit': 'IU/L', 'group': '肝功能'},
     'tp': {'name': '总蛋白', 'unit': 'g/L', 'group': '肝功能'},
     'alb': {'name': '白蛋白', 'unit': 'g/L', 'group': '肝功能'},
+    'prealb': {'name': '前白蛋白', 'unit': 'mg/L', 'group': '肝功能'},
     'glob': {'name': '球蛋白', 'unit': 'g/L', 'group': '肝功能'},
     'ag': {'name': '白球比', 'unit': '', 'group': '肝功能'},
     'tbil': {'name': '总胆红素', 'unit': 'μmol/L', 'group': '肝功能'},
@@ -33,6 +34,7 @@ CATALOG = {
     'ibil': {'name': '间接胆红素', 'unit': 'μmol/L', 'group': '肝功能'},
     'tba': {'name': '总胆汁酸', 'unit': 'μmol/L', 'group': '肝功能'},
     'creatinine': {'name': '肌酐', 'unit': 'μmol/L', 'group': '肾功能'},
+    'urea': {'name': '尿素', 'unit': 'mmol/L', 'group': '肾功能'},
     'ua': {'name': '尿酸', 'unit': 'μmol/L', 'group': '肾功能'},
     'egfr': {'name': '估算肾小球滤过率', 'unit': 'mL/min/1.73m²', 'group': '肾功能'},
     'hgb': {'name': '血红蛋白', 'unit': 'g/L', 'group': '血常规'},
@@ -45,6 +47,11 @@ CATALOG = {
     'ft4': {'name': '游离甲状腺素', 'unit': 'pmol/L', 'group': '甲状腺功能'},
     'ft3': {'name': '游离三碘甲状腺原氨酸', 'unit': 'pmol/L', 'group': '甲状腺功能'},
     'ckmb': {'name': '肌酸激酶同工酶MB', 'unit': 'ng/mL', 'group': '心肌标志物'},
+    'ck': {'name': '肌酸激酶', 'unit': 'IU/L', 'group': '心肌标志物'},
+    'ldh': {'name': '乳酸脱氢酶', 'unit': 'IU/L', 'group': '心肌标志物'},
+    'k': {'name': '血钾', 'unit': 'mmol/L', 'group': '电解质'},
+    'na': {'name': '血钠', 'unit': 'mmol/L', 'group': '电解质'},
+    'cl': {'name': '血氯', 'unit': 'mmol/L', 'group': '电解质'},
 }
 
 
