@@ -18,6 +18,7 @@ import { reportTitle } from '../report-labels'
 import { isFamilyHistoryStatement } from '../memory-category'
 import { chatStreamType, createReplyReveal, readChatReply, type ReportStage } from '../chat-stream'
 import { activeStandingCategoryShorts, type AIPrivacyCategoryKey, type AIPrivacyPolicy, type OutboundManifest } from '../ai-privacy'
+import { addDaysIso, buildReportActionPack, type ReportActionPack } from '../plan-recommendations'
 
 type Attachment = { report_id: number; name: string; mime: string; url: string }
 type KnowledgeSource = { id: string; title: string; summary: string; excerpt?: string; excerpt_kind?: 'original' | 'summary'; publisher: string; url: string; source_url?: string; section: string; chapter_path?: string; audience: string; version: string; document?: string; page?: string; physical_page?: number; printed_page?: string; local_pdf_url?: string | null; published_on?: string; published_year?: number; applicability?: string; rights?: string }
@@ -733,6 +734,99 @@ const confirmedSubjectIds = ref<Record<number, boolean>>({})
 const batchExcludedIds = ref<Record<number, number[]>>({})
 const batchConfirmBusy = ref(false)
 const batchConfirmError = ref('')
+const openActionPackId = ref<number | null>(null)
+const actionPackExcluded = ref<Record<number, string[]>>({})
+const actionPackBusy = ref<Record<number, boolean>>({})
+const actionPackSaved = ref<Record<number, { plans: number; followup: boolean }>>({})
+const actionPackError = ref<Record<number, string>>({})
+
+function reportActionPackFor(message: Message): ReportActionPack | null {
+  if (!props.canWrite || !props.canSupervise || !message.report_visual?.abnormal?.length) return null
+  const primaryReportId = message.report_visual.report_id ?? messageReportIds(message)[0] ?? null
+  return buildReportActionPack(
+    message.report_visual.abnormal.map(item => ({
+      code: item.code,
+      name: item.name,
+      value: item.value,
+      unit: item.unit,
+      flag: item.status,
+    })),
+    primaryReportId,
+  )
+}
+function isActionPackItemChecked(messageId: number, key: string) {
+  return !(actionPackExcluded.value[messageId] || []).includes(key)
+}
+function toggleActionPackItem(messageId: number, key: string) {
+  const cur = actionPackExcluded.value[messageId] || []
+  const next = cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key]
+  actionPackExcluded.value = { ...actionPackExcluded.value, [messageId]: next }
+}
+function actionPackSelectedCount(messageId: number, pack: ReportActionPack) {
+  const hCount = pack.habits.filter(h => isActionPackItemChecked(messageId, h.key)).length
+  const fCount = pack.followup && isActionPackItemChecked(messageId, '__followup__') ? 1 : 0
+  return hCount + fCount
+}
+function localTodayIso() {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+  const get = (t: string) => parts.find(p => p.type === t)?.value || '01'
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+async function applyReportActionPack(message: Message, pack: ReportActionPack) {
+  if (actionPackBusy.value[message.id] || !props.canWrite || !props.canSupervise) return
+  const habitsToCreate = pack.habits.filter(h => isActionPackItemChecked(message.id, h.key))
+  const createFollowup = Boolean(pack.followup && isActionPackItemChecked(message.id, '__followup__'))
+  if (!habitsToCreate.length && !createFollowup) return
+  const member = props.memberId
+  actionPackBusy.value = { ...actionPackBusy.value, [message.id]: true }
+  actionPackError.value = { ...actionPackError.value, [message.id]: '' }
+  try {
+    const start = localTodayIso()
+    let createdPlans = 0
+    for (const habit of habitsToCreate) {
+      if (member !== props.memberId) return
+      const reqKey = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')
+      await props.request(`/members/${member}/plans`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: habit.title,
+          kind: habit.kind,
+          start,
+          end: addDaysIso(start, Math.max(habit.days - 1, 0)),
+          note: `${habit.reasonTag} · ${habit.note}`,
+          input_mode: habit.input_mode,
+          target_amount: habit.target_amount,
+          target_unit: habit.target_unit,
+          weekdays: null,
+          reminder_time: null,
+          request_key: reqKey,
+        }),
+      })
+      createdPlans++
+    }
+    let createdFollowup = false
+    if (createFollowup && pack.followup && member === props.memberId) {
+      await props.request(`/members/${member}/care/followups`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: pack.followup.title,
+          due_date: addDaysIso(start, pack.followup.daysAfter),
+          note: pack.followup.note,
+          state: 'pending',
+          source_report_id: pack.followup.sourceReportId || null,
+          conditions: pack.followup.conditions,
+        }),
+      })
+      createdFollowup = true
+    }
+    actionPackSaved.value = { ...actionPackSaved.value, [message.id]: { plans: createdPlans, followup: createdFollowup } }
+    emit('planCreated')
+  } catch (e) {
+    actionPackError.value = { ...actionPackError.value, [message.id]: (e as Error).message || '加入计划失败，请稍后重试。' }
+  } finally {
+    actionPackBusy.value = { ...actionPackBusy.value, [message.id]: false }
+  }
+}
 function isReportSubjectConfirmed(report?: MedicalReport) {
   return !!report && (report.subject_status === 'confirmed' || !!confirmedSubjectIds.value[report.id])
 }
@@ -2453,6 +2547,52 @@ onUnmounted(() => { document.removeEventListener('click', handleDocumentClick); 
                 <MarkdownMessage :content="message.sections.nextSteps" :citations="citations(message)" @citation="showCitation(message.id, $event)" />
               </div>
               <FollowupQuestionsCard v-if="message.followup_questions" :card="message.followup_questions" :disabled="sending || uploading || loading || !canRead" @submit="submitFollowup($event, messageReportIds(message))" />
+              <div v-if="reportActionPackFor(message)" class="xk-report-to-plan">
+                <div v-if="actionPackSaved[message.id]" class="xk-rtp-saved" role="status">
+                  <span>✓ 已为「{{ memberName }}」加入 {{ actionPackSaved[message.id]!.plans }} 项每日计划{{ actionPackSaved[message.id]!.followup ? '与 1 项复查提醒' : '' }}</span>
+                  <button type="button" class="text-link" @click="emit('navigate', '生活计划')">前往计划页查看 →</button>
+                </div>
+                <template v-else-if="openActionPackId === message.id">
+                  <div class="xk-rtp-panel">
+                    <div class="xk-rtp-head">
+                      <strong>将本次建议转为「{{ memberName }}」的健康计划</strong>
+                      <button type="button" class="text-link" @click="openActionPackId = null">收起</button>
+                    </div>
+                    <p class="xk-rtp-sub">根据 {{ reportActionPackFor(message)!.systems.join('、') }} 异常定制，勾选后立即生效（不含药物剂量调整）</p>
+                    <ul class="xk-rtp-list">
+                      <li v-for="habit in reportActionPackFor(message)!.habits" :key="habit.key">
+                        <label>
+                          <input type="checkbox" :checked="isActionPackItemChecked(message.id, habit.key)" :disabled="!!actionPackBusy[message.id]" @change="toggleActionPackItem(message.id, habit.key)">
+                          <span class="xk-rtp-item-body">
+                            <b>{{ habit.title }}</b>
+                            <small>{{ habit.reasonTag }} · 持续 {{ habit.days }} 天</small>
+                          </span>
+                        </label>
+                      </li>
+                      <li v-if="reportActionPackFor(message)!.followup" class="is-followup">
+                        <label>
+                          <input type="checkbox" :checked="isActionPackItemChecked(message.id, '__followup__')" :disabled="!!actionPackBusy[message.id]" @change="toggleActionPackItem(message.id, '__followup__')">
+                          <span class="xk-rtp-item-body">
+                            <b>复查提醒：{{ reportActionPackFor(message)!.followup!.title }}</b>
+                            <small>{{ reportActionPackFor(message)!.followup!.daysAfter }} 天后 · {{ reportActionPackFor(message)!.followup!.conditions }}</small>
+                          </span>
+                        </label>
+                      </li>
+                    </ul>
+                    <p v-if="actionPackError[message.id]" class="source-note" role="alert">{{ actionPackError[message.id] }}</p>
+                    <div class="xk-rtp-actions">
+                      <button type="button" class="primary" :disabled="!!actionPackBusy[message.id] || !actionPackSelectedCount(message.id, reportActionPackFor(message)!)"
+                        @click="applyReportActionPack(message, reportActionPackFor(message)!)">
+                        {{ actionPackBusy[message.id] ? '正在加入计划…' : `一键加入计划（共 ${actionPackSelectedCount(message.id, reportActionPackFor(message)!)} 项）` }}
+                      </button>
+                    </div>
+                  </div>
+                </template>
+                <button v-else type="button" class="xk-rtp-trigger" @click="openActionPackId = message.id">
+                  <CalendarCheck :size="15" aria-hidden="true" />
+                  <span>把这些建议转为「{{ memberName }}」的健康计划与复查提醒</span>
+                </button>
+              </div>
             </template>
             <template v-else-if="message.role === 'assistant'">
               <!-- Mode 2: Daily Health Q&A (ChatGPT-style natural conversation) + Reliable Plain-Text Fallback -->

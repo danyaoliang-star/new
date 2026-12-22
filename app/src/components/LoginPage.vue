@@ -7,28 +7,40 @@ type Challenge = { id: string; image: string }
 const props = defineProps<{
   checking: boolean
   submitting: boolean
-  error?: { message: string; field?: 'credentials' | 'captcha' }
+  error?: { message: string; field?: 'credentials' | 'captcha' | 'username' | 'password' | 'name' }
   canOpenServerSettings: boolean
   requestChallenge: () => Promise<Challenge>
 }>()
 const emit = defineEmits<{
   submit: [credentials: { username: string; password: string; captcha_id: string; captcha_code: string; ai_consent_agreed: boolean }]
+  register: [payload: { username: string; name: string; password: string; captcha_id: string; captcha_code: string; ai_consent_agreed: boolean }]
   edit: []
   serverSettings: []
 }>()
 
+const authMode = ref<'login' | 'register'>('login')
 const username = ref('')
+const displayName = ref('')
 const password = ref('')
+const confirmPassword = ref('')
 const passwordVisible = ref(false)
+const confirmVisible = ref(false)
 const usernameField = ref<HTMLInputElement>()
 const captcha = ref<Challenge>()
 const captchaCode = ref('')
 const captchaLoading = ref(false)
 const captchaError = ref('')
+const localError = ref<{ message: string; field?: 'username' | 'name' | 'password' | 'confirm' }>()
 const agreed = ref(false)
 const agreePromptOpen = ref(false)
 const readingDoc = ref<'terms' | 'privacy' | 'ai' | null>(null)
-const rejectedCredentials = computed(() => props.error?.field === 'credentials')
+const isRegister = computed(() => authMode.value === 'register')
+const activeError = computed(() => localError.value || props.error)
+const rejectedCredentials = computed(() => !isRegister.value && activeError.value?.field === 'credentials')
+const rejectedUsername = computed(() => isRegister.value && activeError.value?.field === 'username')
+const rejectedName = computed(() => isRegister.value && activeError.value?.field === 'name')
+const rejectedPassword = computed(() => isRegister.value && activeError.value?.field === 'password')
+const rejectedConfirm = computed(() => isRegister.value && localError.value?.field === 'confirm')
 const rejectedCaptcha = computed(() => props.error?.field === 'captcha')
 
 const agreementDocs: Record<'terms' | 'privacy' | 'ai', { title: string; points: string[] }> = {
@@ -78,9 +90,58 @@ watch(() => props.submitting, (submitting, wasSubmitting) => {
   if (wasSubmitting && !submitting) void refreshCaptcha()
 })
 
+function switchMode(next: 'login' | 'register') {
+  if (props.submitting || authMode.value === next) return
+  authMode.value = next
+  localError.value = undefined
+  confirmPassword.value = ''
+  passwordVisible.value = false
+  confirmVisible.value = false
+  emit('edit')
+}
+
+function onFieldInput() {
+  localError.value = undefined
+  emit('edit')
+}
+
+function validateRegister(): boolean {
+  const account = username.value.trim()
+  if (!/^[A-Za-z0-9_.-]{3,32}$/.test(account)) {
+    localError.value = { field: 'username', message: '账号需为 3–32 位字母、数字、点、下划线或短横线。' }
+    return false
+  }
+  const nick = displayName.value.trim()
+  if (!nick || nick.length > 32) {
+    localError.value = { field: 'name', message: '请输入 1–32 个字符的称呼或昵称。' }
+    return false
+  }
+  if (password.value.length < 8 || !/[A-Za-z]/.test(password.value) || !/\d/.test(password.value)) {
+    localError.value = { field: 'password', message: '密码至少 8 位，且需同时包含字母和数字。' }
+    return false
+  }
+  if (password.value !== confirmPassword.value) {
+    localError.value = { field: 'confirm', message: '两次输入的密码不一致，请重新核对。' }
+    return false
+  }
+  return true
+}
+
 function doEmitSubmit() {
   if (!captcha.value) return
   passwordVisible.value = false
+  confirmVisible.value = false
+  if (isRegister.value) {
+    emit('register', {
+      username: username.value.trim(),
+      name: displayName.value.trim(),
+      password: password.value,
+      captcha_id: captcha.value.id,
+      captcha_code: captchaCode.value,
+      ai_consent_agreed: agreed.value,
+    })
+    return
+  }
   emit('submit', {
     username: username.value.trim(),
     password: password.value,
@@ -92,12 +153,14 @@ function doEmitSubmit() {
 
 function submit() {
   if (props.checking || props.submitting || !captcha.value) return
+  localError.value = undefined
   const account = username.value.trim()
   if (!account) {
     username.value = ''
     nextTick(() => usernameField.value?.reportValidity())
     return
   }
+  if (isRegister.value && !validateRegister()) return
   if (!agreed.value) {
     agreePromptOpen.value = true
     return
@@ -130,30 +193,58 @@ function confirmAgreeAndLogin() {
       </aside>
 
       <section class="sign-in-content" aria-labelledby="login-heading">
+        <div class="auth-mode-tabs" role="tablist" aria-label="登录或注册">
+          <button type="button" role="tab" :aria-selected="!isRegister" :class="{ active: !isRegister }"
+            :disabled="submitting" @click="switchMode('login')">账号登录</button>
+          <button type="button" role="tab" :aria-selected="isRegister" :class="{ active: isRegister }"
+            :disabled="submitting" @click="switchMode('register')">注册新账号</button>
+        </div>
+
         <header class="sign-in-header">
-          <h1 id="login-heading">账号登录</h1>
-          <p>查看你有权限访问的家庭健康档案。</p>
+          <h1 id="login-heading">{{ isRegister ? '注册账号' : '账号登录' }}</h1>
+          <p>{{ isRegister ? '创建你的专属家庭健康空间，数据独立隔离保存。' : '查看你有权限访问的家庭健康档案。' }}</p>
         </header>
 
         <form class="sign-in-form" aria-labelledby="login-heading" @submit.prevent="submit">
           <div class="field-group">
             <label for="login-username">账号</label>
-            <div class="sign-in-field" :class="{ 'is-invalid': rejectedCredentials }">
+            <div class="sign-in-field" :class="{ 'is-invalid': rejectedCredentials || rejectedUsername }">
               <input id="login-username" ref="usernameField" v-model="username" name="username" required
-                autocomplete="username" autocapitalize="none" :spellcheck="false" placeholder="请输入账号"
-                :readonly="submitting" :aria-invalid="rejectedCredentials || undefined"
-                :aria-describedby="rejectedCredentials ? 'credentials-error' : undefined" @input="emit('edit')">
+                autocomplete="username" autocapitalize="none" :spellcheck="false"
+                :placeholder="isRegister ? '3–32 位字母、数字或下划线' : '请输入账号'"
+                :readonly="submitting" :aria-invalid="rejectedCredentials || rejectedUsername || undefined"
+                :aria-describedby="rejectedUsername ? 'username-error' : rejectedCredentials ? 'credentials-error' : undefined"
+                @input="onFieldInput">
             </div>
+            <p v-if="rejectedUsername" id="username-error" class="field-feedback is-error" role="alert">
+              <CircleAlert :size="15" aria-hidden="true" />{{ activeError?.message }}
+            </p>
+          </div>
+
+          <div v-if="isRegister" class="field-group">
+            <label for="register-name">称呼 / 昵称</label>
+            <div class="sign-in-field" :class="{ 'is-invalid': rejectedName }">
+              <input id="register-name" v-model="displayName" name="name" required maxlength="32"
+                autocomplete="nickname" placeholder="例如：小明、李女士"
+                :readonly="submitting" :aria-invalid="rejectedName || undefined"
+                :aria-describedby="rejectedName ? 'name-error' : undefined" @input="onFieldInput">
+            </div>
+            <p v-if="rejectedName" id="name-error" class="field-feedback is-error" role="alert">
+              <CircleAlert :size="15" aria-hidden="true" />{{ activeError?.message }}
+            </p>
           </div>
 
           <div class="field-group">
             <label for="login-password">密码</label>
-            <div class="sign-in-field" :class="{ 'is-invalid': rejectedCredentials }">
+            <div class="sign-in-field" :class="{ 'is-invalid': rejectedCredentials || rejectedPassword }">
               <input id="login-password" v-model="password" name="password" required
-                :type="passwordVisible ? 'text' : 'password'" autocomplete="current-password" placeholder="请输入密码"
+                :type="passwordVisible ? 'text' : 'password'"
+                :autocomplete="isRegister ? 'new-password' : 'current-password'"
+                :placeholder="isRegister ? '至少 8 位，需含字母和数字' : '请输入密码'"
                 autocapitalize="none" :spellcheck="false" :readonly="submitting"
-                :aria-invalid="rejectedCredentials || undefined"
-                :aria-describedby="rejectedCredentials ? 'credentials-error' : undefined" @input="emit('edit')">
+                :aria-invalid="rejectedCredentials || rejectedPassword || undefined"
+                :aria-describedby="rejectedPassword ? 'password-error' : rejectedCredentials ? 'credentials-error' : undefined"
+                @input="onFieldInput">
               <button class="password-toggle" type="button" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'"
                 :disabled="submitting" @click="passwordVisible = !passwordVisible">
                 <EyeOff v-if="passwordVisible" :size="19" aria-hidden="true" />
@@ -161,7 +252,29 @@ function confirmAgreeAndLogin() {
               </button>
             </div>
             <p v-if="rejectedCredentials" id="credentials-error" class="field-feedback is-error" role="alert">
-              <CircleAlert :size="15" aria-hidden="true" />{{ error?.message }}
+              <CircleAlert :size="15" aria-hidden="true" />{{ activeError?.message }}
+            </p>
+            <p v-else-if="rejectedPassword" id="password-error" class="field-feedback is-error" role="alert">
+              <CircleAlert :size="15" aria-hidden="true" />{{ activeError?.message }}
+            </p>
+          </div>
+
+          <div v-if="isRegister" class="field-group">
+            <label for="register-confirm-password">确认密码</label>
+            <div class="sign-in-field" :class="{ 'is-invalid': rejectedConfirm }">
+              <input id="register-confirm-password" v-model="confirmPassword" name="confirm_password" required
+                :type="confirmVisible ? 'text' : 'password'" autocomplete="new-password" placeholder="请再次输入密码"
+                autocapitalize="none" :spellcheck="false" :readonly="submitting"
+                :aria-invalid="rejectedConfirm || undefined"
+                :aria-describedby="rejectedConfirm ? 'confirm-error' : undefined" @input="onFieldInput">
+              <button class="password-toggle" type="button" :aria-label="confirmVisible ? '隐藏密码' : '显示密码'"
+                :disabled="submitting" @click="confirmVisible = !confirmVisible">
+                <EyeOff v-if="confirmVisible" :size="19" aria-hidden="true" />
+                <Eye v-else :size="19" aria-hidden="true" />
+              </button>
+            </div>
+            <p v-if="rejectedConfirm" id="confirm-error" class="field-feedback is-error" role="alert">
+              <CircleAlert :size="15" aria-hidden="true" />{{ localError?.message }}
             </p>
           </div>
 
@@ -172,7 +285,7 @@ function confirmAgreeAndLogin() {
                 <input id="login-captcha" v-model="captchaCode" name="captcha_code" required minlength="5" maxlength="5"
                   autocomplete="off" autocapitalize="characters" :spellcheck="false" placeholder="输入图中字符"
                   :aria-invalid="rejectedCaptcha || undefined" aria-describedby="captcha-feedback"
-                  :readonly="submitting || !captcha" @input="emit('edit')">
+                  :readonly="submitting || !captcha" @input="onFieldInput">
               </div>
               <button class="captcha-refresh" type="button" :disabled="checking || submitting || captchaLoading"
                 :aria-label="captcha ? '换一张验证码' : '获取验证码'" @click="refreshCaptcha">
@@ -198,9 +311,9 @@ function confirmAgreeAndLogin() {
           <div class="sign-in-submit-row">
             <button class="sign-in-submit" type="submit" :disabled="checking || submitting || !captcha">
               <LoaderCircle v-if="checking || submitting" class="sign-in-spinner" :size="19" aria-hidden="true" />
-              {{ checking ? '正在检查会话…' : submitting ? '正在登录…' : '登录' }}
+              {{ checking ? '正在检查会话…' : submitting ? (isRegister ? '正在注册…' : '正在登录…') : (isRegister ? '注册并进入' : '登录') }}
             </button>
-            <span class="sign-in-announcement" role="status">{{ checking ? '正在检查会话' : submitting ? '正在登录' : '' }}</span>
+            <span class="sign-in-announcement" role="status">{{ checking ? '正在检查会话' : submitting ? (isRegister ? '正在注册' : '正在登录') : '' }}</span>
           </div>
 
           <div class="sign-in-agreement">
@@ -222,6 +335,13 @@ function confirmAgreeAndLogin() {
               <button type="button" class="agreement-link" @click="readingDoc = 'ai'">《小康 AI 健康服务说明》</button>
             </p>
           </div>
+
+          <p class="auth-switch-hint">
+            {{ isRegister ? '已有账号？' : '还没有账号？' }}
+            <button type="button" class="agreement-link" :disabled="submitting" @click="switchMode(isRegister ? 'login' : 'register')">
+              {{ isRegister ? '返回账号登录' : '立即注册新账号' }}
+            </button>
+          </p>
         </form>
 
         <button v-if="canOpenServerSettings" type="button" class="sign-in-settings" @click="emit('serverSettings')">
@@ -247,7 +367,7 @@ function confirmAgreeAndLogin() {
           发送资料前会自动隐去姓名与出生日期，随时可在「我的 → 隐私与 AI 授权」调整或关闭。
         </p>
         <div class="agreement-sheet-actions">
-          <button type="button" class="sign-in-submit agreement-primary" @click="confirmAgreeAndLogin">同意并登录</button>
+          <button type="button" class="sign-in-submit agreement-primary" @click="confirmAgreeAndLogin">{{ isRegister ? '同意并注册' : '同意并登录' }}</button>
           <button type="button" class="agreement-cancel" @click="agreePromptOpen = false">暂不同意</button>
         </div>
       </section>
@@ -347,9 +467,41 @@ function confirmAgreeAndLogin() {
   padding: clamp(34px, 5vw, 58px);
   align-self: center;
 }
-.sign-in-header { margin-bottom: 25px; }
+.sign-in-header { margin-bottom: 22px; }
 .sign-in-header h1 { margin: 0 0 8px; letter-spacing: 0; font-size: clamp(28px, 3.2vw, 36px); font-weight: 700; line-height: 1.2; }
 .sign-in-header p { margin: 0; color: var(--login-muted); font-size: 14px; }
+
+.auth-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 20px;
+  border-radius: 12px;
+  background: #f1f3fa;
+}
+.auth-mode-tabs button {
+  min-height: 38px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--login-muted);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.auth-mode-tabs button.active {
+  background: #ffffff;
+  color: var(--login-accent);
+  box-shadow: 0 1px 4px rgba(24, 38, 89, 0.08);
+}
+.auth-switch-hint {
+  margin: 4px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--login-muted);
+}
 
 .sign-in-form { display: grid; gap: 16px; }
 .field-group { display: grid; min-width: 0; gap: 7px; }

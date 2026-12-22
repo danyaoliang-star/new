@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { reportTitle } from '../report-labels'
 import { frequencyLabel, planModeLabels, type PlanMode } from '../health-overview'
 import PlanScheduleFields from './PlanScheduleFields.vue'
+import WheelPickerField from './WheelPickerField.vue'
 
 type Report = Parameters<typeof reportTitle>[0] & { id: number; confirmed_count: number; name: string; report_date: string | null }
 type Evidence = { id: number; name: string; value: number; unit: string; date: string; report_id: number | null }
@@ -166,13 +167,13 @@ function goBack() {
       <p v-if="chatSeed && chatSeed.text.length <= 200" class="muted">已带入你选中的对话需求，请核对执行限制。</p>
       <details v-else-if="chatSeed"><summary>查看较长的原需求，摘录本次执行限制</summary><p>{{ chatSeed.text }}</p></details>
       <label>本次执行限制（选填）<input v-model="contextFocus" type="text" maxlength="200" placeholder="例如周一晚饭后记录，最多五分钟"></label>
-      <template v-if="goal === '日常活动'"><label>目前活动能力<select v-model="ability" :disabled="busy"><option value="unsure">不确定</option><option value="comfortable">可以舒适完成日常活动</option><option value="limited">活动能力受限</option></select></label>
-      <label>活动限制或近期不适<select v-model="restriction" :disabled="busy"><option value="" disabled>请选择</option><option value="none">无已知限制或近期不适</option><option value="yes">有医生限制或近期不适</option><option value="unsure">不确定</option></select></label>
-      <label>强度偏好<select v-model="intensity"><option value="light">轻松执行</option><option value="usual">维持日常节奏</option></select></label></template>
-      <label>执行周期<select v-model.number="cycle"><option v-for="n in [7,14,28]" :key="n" :value="n">{{ n }} 天</option></select></label>
-      <div class="wizard-dates"><label>每周可执行天数<input v-model.number="weeklyDays" type="number" min="1" max="7" @input="weeklyDaysEntered = true"></label>
-      <label>每日可投入时间（分钟）<input v-model.number="minutes" type="number" min="1" max="180" placeholder="选填"></label></div>
-      <label>偏好执行时段<select v-model="preference" :disabled="busy"><option value="flexible">灵活安排</option><option value="morning">早上</option><option value="evening">晚上</option></select></label>
+      <template v-if="goal === '日常活动'"><label>目前活动能力<WheelPickerField v-model="ability" mode="options" :options="[{ label: '不确定', value: 'unsure' }, { label: '可以舒适完成日常活动', value: 'comfortable' }, { label: '活动能力受限', value: 'limited' }]" title="选择目前活动能力" :disabled="busy" /></label>
+      <label>活动限制或近期不适<WheelPickerField v-model="restriction" mode="options" :options="[{ label: '无已知限制或近期不适', value: 'none' }, { label: '有医生限制或近期不适', value: 'yes' }, { label: '不确定', value: 'unsure' }]" title="选择活动限制或近期不适" placeholder="请选择" :disabled="busy" /></label>
+      <label>强度偏好<WheelPickerField v-model="intensity" mode="options" :options="[{ label: '轻松执行', value: 'light' }, { label: '维持日常节奏', value: 'usual' }]" title="选择强度偏好" :disabled="busy" /></label></template>
+      <label>执行周期<WheelPickerField v-model="cycle" mode="options" :options="[{ label: '7 天', value: 7 }, { label: '14 天', value: 14 }, { label: '28 天', value: 28 }]" title="选择执行周期" :disabled="busy" /></label>
+      <div class="wizard-dates"><label>每周可执行天数<WheelPickerField v-model="weeklyDays" mode="options" :options="[1,2,3,4,5,6,7].map(d => ({ label: d + ' 天', value: d }))" title="选择每周可执行天数" :disabled="busy" @change="weeklyDaysEntered = true" /></label>
+      <label>每日可投入时间<WheelPickerField v-model:amount="minutes" mode="duration" fixed-unit="分钟" :max-hours="3" title="选择每日可投入时间" placeholder="选填，滑动选择" clearable :disabled="busy" /></label></div>
+      <label>偏好执行时段<WheelPickerField v-model="preference" mode="options" :options="[{ label: '灵活安排', value: 'flexible' }, { label: '早上', value: 'morning' }, { label: '晚上', value: 'evening' }]" title="选择偏好执行时段" :disabled="busy" /></label>
       <p v-if="chatSeed?.localOnly" class="muted">这条对话要求仅在本地处理。</p>
       <template v-else-if="context?.service.configured">
         <p class="muted">AI 会使用你选择的健康资料、目标、能力、偏好及从当轮文字提取的执行限制。勾选健康档案后，才会加入相关已确认档案。服务地址 {{ context.service.memory_destination }}</p>
@@ -213,17 +214,17 @@ function goBack() {
             <label v-if="task.input_mode === 'number' || task.input_mode === 'count'">目标下限（{{ task.target_unit || '次数' }}，选填）<input v-model.number="task.target_amount" type="number" min="0.01" :step="task.input_mode === 'count' ? 1 : 'any'" max="1000000"></label>
             <label>执行说明<textarea v-model="task.note" maxlength="500" rows="2" :disabled="busy" /></label>
             <PlanScheduleFields v-if="!task.once" v-model:weekdays="task.weekdays" v-model:reminder="task.reminder_time" :disabled="busy" />
-            <label v-else>准备提醒（选填）<input v-model="task.reminder_time" type="time" :disabled="busy"></label>
+            <label v-else>准备提醒（选填）<WheelPickerField v-model="task.reminder_time" mode="time" title="选择准备提醒时间" placeholder="未设置提醒" clearable :disabled="busy" /></label>
           </template>
           <ul v-if="task.evidence.length">
             <li v-for="row in draft.evidence.filter(item => task.evidence.includes(item.id))" :key="row.id">
               {{ row.date }} · {{ row.name }} {{ row.value }} {{ row.unit }}
             </li>
           </ul>
-          <label v-if="task.included && task.once">准备日期<input v-model="task.start" required type="date" :min="today" :disabled="busy" @change="task.end = task.start"></label>
+          <label v-if="task.included && task.once">准备日期<WheelPickerField v-model="task.start" mode="date" title="选择准备日期" :min="today" :disabled="busy" @change="task.end = task.start" /></label>
           <div v-else-if="task.included" class="wizard-dates">
-            <label>开始<input v-model="task.start" required type="date" :min="today" :disabled="busy"></label>
-            <label>结束<input v-model="task.end" required type="date" :min="task.start" :disabled="busy"></label>
+            <label>开始<WheelPickerField v-model="task.start" mode="date" title="选择开始日期" :min="today" :disabled="busy" @change="task.end < task.start && (task.end = task.start)" /></label>
+            <label>结束<WheelPickerField v-model="task.end" mode="date" title="选择结束日期" :min="task.start" :disabled="busy" /></label>
           </div>
           <button type="button" class="text-link" :disabled="busy" @click="draft.tasks.splice(draft.tasks.indexOf(task),1)">删除任务</button>
         </fieldset>

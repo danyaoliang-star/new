@@ -1426,6 +1426,18 @@ class Credentials(BaseModel):
     captcha_code: str = Field(default='', max_length=24)
 
 
+class RegisterCredentials(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+    birthday: date | None = None
+    captcha_id: str = Field(default='', max_length=64)
+    captcha_code: str = Field(default='', max_length=24)
+
+
+_USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]{3,32}$')
+
+
 @app.post('/api/v1/login-challenges')
 def login_challenge(response: Response):
     response.headers['Cache-Control'] = 'no-store'
@@ -1439,6 +1451,45 @@ def login(body: Credentials, response: Response, db=Depends(database)):
     account = db.scalar(select(Account).where(Account.username == body.username))
     if not account or not hmac.compare_digest(account.password_hash, password_hash(body.password, account.password_hash.split(":")[0])):
         raise HTTPException(401, "账号或密码错误")
+    token = secrets.token_urlsafe(32)
+    db.add(LoginSession(token=hashlib.sha256(token.encode()).hexdigest(), account_id=account.id,
+                        expires_at=(datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()))
+    db.commit()
+    response.set_cookie("health_session", token, httponly=True, samesite="strict", max_age=43200)
+    return {"name": account.name, "username": account.username}
+
+
+@app.post("/api/v1/accounts/register", status_code=201)
+def register_account(body: RegisterCredentials, response: Response, db=Depends(database)):
+    if not consume_challenge(body.captcha_id, body.captcha_code):
+        raise HTTPException(400, '验证码错误或已失效，请输入新的验证码。')
+    username = body.username.strip()
+    if not _USERNAME_PATTERN.fullmatch(username):
+        raise HTTPException(422, '账号需为 3–32 位字母、数字、点、下划线或短横线。')
+    display_name = body.name.strip()
+    if not display_name or len(display_name) > 32:
+        raise HTTPException(422, '请输入 1–32 个字符的称呼或昵称。')
+    if len(body.password) < 8 or not re.search(r'[A-Za-z]', body.password) or not re.search(r'\d', body.password):
+        raise HTTPException(422, '密码至少 8 位，且需同时包含字母和数字。')
+    if body.birthday is not None and body.birthday > date.today():
+        raise HTTPException(422, '出生日期不能晚于今天。')
+    existing = db.scalar(select(Account).where(func.lower(Account.username) == username.lower()))
+    if existing:
+        raise HTTPException(409, '该账号已被注册，请换一个账号或直接登录。')
+    account = Account(username=username, name=display_name, password_hash=password_hash(body.password))
+    db.add(account)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, '该账号已被注册，请换一个账号或直接登录。')
+    db.add(Member(
+        owner_id=account.id,
+        name=display_name,
+        relation='本人',
+        birthday=str(body.birthday) if body.birthday else '',
+        note='',
+    ))
     token = secrets.token_urlsafe(32)
     db.add(LoginSession(token=hashlib.sha256(token.encode()).hexdigest(), account_id=account.id,
                         expires_at=(datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()))

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { weekdayLabels } from '../health-overview'
+import WheelPickerField from './WheelPickerField.vue'
 
 const props = defineProps<{ disabled?: boolean; lockWeekdays?: boolean }>()
 const weekdays = defineModel<number | null>('weekdays', { default: null })
@@ -19,7 +20,7 @@ function toggle(index: number) {
           :aria-label="'周' + day" :aria-pressed="Boolean((weekdays ?? 127) & (1 << index))" @click="toggle(index)">{{ day }}</button>
       </div>
     </fieldset>
-    <label>站内提醒时间<input v-model="reminder" type="time" :disabled="props.disabled"></label>
+    <label>站内提醒时间<WheelPickerField v-model="reminder" mode="time" title="选择站内提醒时间" placeholder="未设置提醒" clearable :disabled="props.disabled" /></label>
   </div>
 </template>
 

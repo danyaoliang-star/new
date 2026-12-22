@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Calendar, Check, ChevronRight, Clock3, Pencil, RefreshCw, Sparkles, X } from 'lucide-vue-next'
+import WheelPickerField from './WheelPickerField.vue'
 
 type GoalKind = '日常活动' | '饮食习惯' | '作息规律' | '健康记录'
 type AbilityKind = 'unsure' | 'comfortable' | 'limited'
@@ -339,26 +340,13 @@ function rejectDraft() {
       </p>
       <div class="chat-plan-quick-fields">
         <label>目标类别
-          <select v-model="goal" :disabled="generating">
-            <option value="日常活动">日常活动</option>
-            <option value="饮食习惯">饮食习惯</option>
-            <option value="作息规律">作息规律</option>
-            <option value="健康记录">健康记录</option>
-          </select>
+          <WheelPickerField v-model="goal" mode="options" :options="['日常活动', '饮食习惯', '作息规律', '健康记录']" title="选择目标类别" :disabled="generating" />
         </label>
         <label>周期
-          <select v-model.number="cycleDays" :disabled="generating">
-            <option :value="7">7 天</option>
-            <option :value="14">14 天</option>
-            <option :value="28">28 天</option>
-          </select>
+          <WheelPickerField v-model="cycleDays" mode="options" :options="[{ label: '7 天', value: 7 }, { label: '14 天', value: 14 }, { label: '28 天', value: 28 }]" title="选择计划周期" :disabled="generating" />
         </label>
         <label>偏好时段
-          <select v-model="preference" :disabled="generating">
-            <option value="flexible">灵活/随班次</option>
-            <option value="morning">早上</option>
-            <option value="evening">晚上</option>
-          </select>
+          <WheelPickerField v-model="preference" mode="options" :options="[{ label: '灵活/随班次', value: 'flexible' }, { label: '早上', value: 'morning' }, { label: '晚上', value: 'evening' }]" title="选择偏好时段" :disabled="generating" />
         </label>
       </div>
       <div class="chat-plan-auth-checks">
@@ -425,9 +413,9 @@ function rejectDraft() {
               <input v-model="task.title" class="chat-plan-title-input" maxlength="100" :disabled="!task.selected || confirming" aria-label="计划名称">
             </label>
             <div class="chat-plan-dates">
-              <label>开始 <input v-model="task.start" type="date" :disabled="!task.selected || confirming"></label>
-              <label>结束 <input v-model="task.end" type="date" :disabled="!task.selected || confirming"></label>
-              <label v-if="!task.once">提醒 <input v-model="task.reminder_time" type="time" :disabled="!task.selected || confirming"></label>
+              <label>开始 <WheelPickerField v-model="task.start" mode="date" title="选择开始日期" :disabled="!task.selected || confirming" @change="task.end < task.start && (task.end = task.start)" /></label>
+              <label>结束 <WheelPickerField v-model="task.end" mode="date" title="选择结束日期" :min="task.start" :disabled="!task.selected || confirming" /></label>
+              <label v-if="!task.once">提醒 <WheelPickerField v-model="task.reminder_time" mode="time" title="选择提醒时间" placeholder="未设置" clearable :disabled="!task.selected || confirming" /></label>
             </div>
             <div v-if="!task.once" class="chat-plan-weekdays" role="group" aria-label="每周执行日">
               <span>执行日：</span>

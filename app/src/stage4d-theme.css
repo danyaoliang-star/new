@@ -46,6 +46,7 @@ body {
 
 /* Mobile App Shell: Full-bleed native on phones & Android WebView; sleek phone-app frame centered on desktop */
 .app-shell {
+  position: relative;
   width: 100%;
   max-width: 100%;
   background: var(--bg-canvas);
@@ -67,8 +68,8 @@ body {
     box-shadow: 0 22px 60px rgba(15, 23, 42, 0.13), 0 2px 10px rgba(15, 23, 42, 0.05);
     overflow: hidden;
   }
-  :root:not([data-native="android"]) .chat-history-backdrop,
-  :root:not([data-native="android"]) .member-picker-backdrop {
+  :root:not([data-native="android"]) .chat-history-backdrop {
+    width: 100%;
     max-width: var(--app-max-w);
     left: 50%;
     right: auto;
@@ -79,8 +80,23 @@ body {
     border-radius: 28px;
     overflow: hidden;
   }
+  :root:not([data-native="android"]) .app-shell > .member-picker-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    transform: none;
+    border-radius: inherit;
+    overflow: hidden;
+  }
   :root:not([data-native="android"]) .member-picker {
-    max-width: var(--app-max-w);
+    width: 100%;
+    max-width: 100%;
   }
 }
 
@@ -3551,4 +3567,117 @@ dialog.consent-lite-dialog:focus {
   background: #fdf2f8;
   color: #9d174d;
   border-color: #fbcfe8;
+}
+
+/* Report-to-Plan closed-loop lightweight trigger & inline checklist in XiaokangChat */
+.xk-report-to-plan {
+  margin-top: 10px;
+}
+.xk-rtp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid #dbeafe;
+  background: #f8fbff;
+  color: #1d4ed8;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.xk-rtp-trigger:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.xk-rtp-panel {
+  display: grid;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: #f8fbff;
+  border: 1px solid #dbeafe;
+}
+.xk-rtp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.xk-rtp-head strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+.xk-rtp-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.xk-rtp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+.xk-rtp-list li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #e5eaf2;
+}
+.xk-rtp-list li.is-followup {
+  background: #f0f7ff;
+  border-color: #bfdbfe;
+}
+.xk-rtp-list label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  cursor: pointer;
+}
+.xk-rtp-list input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+.xk-rtp-item-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.xk-rtp-item-body b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+.xk-rtp-item-body small {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.xk-rtp-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+.xk-rtp-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  font-size: 12.5px;
+  font-weight: 550;
 }

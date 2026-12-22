@@ -25,7 +25,7 @@ onUnmounted(() => {
   </dialog>
 </template>
 <style scoped>
-.plan-sheet{position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,32rem);max-width:100%;box-sizing:border-box;max-height:90vh;overflow:auto;overscroll-behavior:contain;border:0;border-radius:20px 20px 0 0;background:white;color:inherit;padding:16px 16px max(18px,env(safe-area-inset-bottom))}
+.plan-sheet{position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,var(--app-max-w,440px));max-width:100%;box-sizing:border-box;max-height:90vh;overflow:auto;overscroll-behavior:contain;border:0;border-radius:20px 20px 0 0;background:white;color:inherit;padding:16px 16px max(18px,env(safe-area-inset-bottom))}
 .plan-sheet::backdrop{background:rgba(28,22,55,.38)}
 .plan-sheet header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .plan-sheet header button{flex:none}

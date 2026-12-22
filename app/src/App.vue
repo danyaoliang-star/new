@@ -34,7 +34,7 @@ type Report = MedicalReport
 const user = ref<{ name: string; username: string } | null>(null)
 const checkingSession = ref(true)
 const signingIn = ref(false)
-const loginError = ref<{ message: string; field?: 'credentials' | 'captcha' }>()
+const loginError = ref<{ message: string; field?: 'credentials' | 'captcha' | 'username' | 'password' | 'name' }>()
 const members = ref<Member[]>([])
 const memberId = ref(0)
 const member = computed(() => members.value.find(m => m.id === memberId.value))
@@ -439,7 +439,7 @@ async function action(task: () => Promise<void>) {
   try { await task() } catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
-async function sessionRequest(path: '/me' | '/sessions' | '/login-challenges', options: RequestInit = {}) {
+async function sessionRequest(path: '/me' | '/sessions' | '/login-challenges' | '/accounts/register', options: RequestInit = {}) {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 8000)
   try {
@@ -451,13 +451,21 @@ async function sessionRequest(path: '/me' | '/sessions' | '/login-challenges', o
 function clearLoginError() {
   loginError.value = undefined
 }
-function showLoginError(cause: unknown) {
+function showLoginError(cause: unknown, mode: 'login' | 'register' = 'login') {
   const failure = cause as Error & { status?: number }
   if (failure.status === 401) loginError.value = { field: 'credentials', message: '账号或密码错误，请核对后重试。' }
   else if (failure.status === 400) loginError.value = { field: 'captcha', message: failure.message }
+  else if (failure.status === 409) loginError.value = { field: 'username', message: failure.message || '该账号已被注册，请换一个账号或直接登录。' }
+  else if (failure.status === 422) {
+    const msg = failure.message || '请核对填写信息后重试。'
+    if (msg.includes('密码')) loginError.value = { field: 'password', message: msg }
+    else if (msg.includes('称呼') || msg.includes('昵称')) loginError.value = { field: 'name', message: msg }
+    else if (msg.includes('账号')) loginError.value = { field: 'username', message: msg }
+    else loginError.value = { message: msg }
+  }
   else if (failure.name === 'AbortError') loginError.value = { message: '服务器响应超时，请检查连接后重试。' }
   else if (failure instanceof TypeError) loginError.value = { message: '无法连接服务器，请确认服务已启动后重试。' }
-  else loginError.value = { message: '登录服务暂时不可用，请稍后重试。' }
+  else loginError.value = { message: mode === 'register' ? '注册服务暂时不可用，请稍后重试。' : '登录服务暂时不可用，请稍后重试。' }
 }
 function requestLoginChallenge(): Promise<{ id: string; image: string }> {
   return sessionRequest('/login-challenges', { method: 'POST' })
@@ -501,12 +509,27 @@ async function login(credentials: { username: string; password: string; captcha_
     const { username, password, captcha_id, captcha_code } = credentials
     user.value = await sessionRequest('/sessions', { method: 'POST', body: JSON.stringify({ username, password, captcha_id, captcha_code }) })
   } catch (cause) {
-    showLoginError(cause)
+    showLoginError(cause, 'login')
     return
   } finally {
     signingIn.value = false
   }
   await action(() => initialize(!!credentials.ai_consent_agreed))
+}
+async function register(payload: { username: string; name: string; password: string; captcha_id: string; captcha_code: string; ai_consent_agreed?: boolean }) {
+  if (checkingSession.value || signingIn.value) return
+  clearLoginError()
+  signingIn.value = true
+  try {
+    const { username, name, password, captcha_id, captcha_code } = payload
+    user.value = await sessionRequest('/accounts/register', { method: 'POST', body: JSON.stringify({ username, name, password, captcha_id, captcha_code }) })
+  } catch (cause) {
+    showLoginError(cause, 'register')
+    return
+  } finally {
+    signingIn.value = false
+  }
+  await action(() => initialize(!!payload.ai_consent_agreed))
 }
 async function initialize(applyLoginConsent = false) {
   catalog.value = await api('/catalog')
@@ -843,7 +866,7 @@ onUnmounted(() => {
   <LoginPage v-if="!user" :checking="checkingSession" :submitting="signingIn" :error="loginError"
     :can-open-server-settings="!!openServerSettings"
     :request-challenge="requestLoginChallenge"
-    @submit="login" @edit="clearLoginError" @server-settings="openServerSettings?.()" />
+    @submit="login" @register="register" @edit="clearLoginError" @server-settings="openServerSettings?.()" />
   <div v-else class="app-shell">
     <div v-if="drawer" class="drawer-overlay" @click.self="drawer = false">
     <aside class="sidebar">
@@ -969,14 +992,14 @@ onUnmounted(() => {
           </div>
           <RecordReports v-if="page === '健康记录' && canRead" :key="memberId" :reports="reports" :member-id="memberId" @open="report => openHealthReport(report.id)" />
           <section v-if="page === '健康记录' && canRead" class="card records-card"><div class="section-heading"><div><h2>指标时间线</h2><p class="muted">共 {{ filteredRecords.length }} 条记录</p></div><select v-model="filterCode" aria-label="筛选指标"><option value="">全部指标</option><option v-for="(item, code) in catalog" :key="code" :value="code">{{ item.name }}{{ String(code).startsWith('lpa') ? '（' + item.unit + '）' : '' }}</option></select></div><div class="table-wrap"><table><thead><tr><th>测量时间</th><th>指标</th><th>结果</th><th>测量条件</th><th>来源与备注</th></tr></thead><tbody><tr v-for="row in filteredRecords" :key="row.id"><td>{{ row.measured_at.replace('T', ' ') }}</td><td>{{ catalog[row.code]?.name }}</td><td><b>{{ row.value }}</b> {{ catalog[row.code]?.unit }}<small class="block">{{ status(row) }}</small></td><td>{{ row.condition }}</td><td><a v-if="row.report_id" :href="`/api/v1/members/${memberId}/reports/${row.report_id}/file`" target="_blank" rel="noopener">报告 #{{ row.report_id }} ↗</a><span v-else>手动录入 #{{ row.id }}</span><small class="block">{{ row.source_kind || '人工记录' }} · {{ row.note }}</small></td></tr></tbody></table></div><p v-if="!filteredRecords.length" class="empty">暂无指标记录</p></section>
-          <PlanCenter v-if="page === '生活计划'" :key="scopeKey + ':' + (openedReport || 0)" :member-id="memberId" :initial-report-id="openedReport" :chat-seed="planFromChat"
+          <PlanCenter v-if="page === '生活计划'" :key="scopeKey + ':' + (openedReport || 0)" :member-id="memberId" :member-name="member.name" :reports="reports" :initial-report-id="openedReport" :chat-seed="planFromChat"
             :today="today" :plans="plans" :can-read="!!canRead" :can-write="!!canWrite"
             :can-supervise="canSupervise" :request="api" :refresh="refreshPlans"
-            :refresh-key="planRefreshKey" :initial-week="agentWeek?.week" :review-card-id="agentWeek?.cardId" @reports="navigate('病历夹')" @report="openHealthReport" />
+            :refresh-key="planRefreshKey" :initial-week="agentWeek?.week" :review-card-id="agentWeek?.cardId" @reports="navigate('病历夹')" @report="openHealthReport" @open-followups="openSubpage('复查提醒')" />
           <template v-if="page === '家庭成员'"><div class="section-heading"><h2>家庭档案</h2><button class="health-link" @click="openSubpage('家庭对照')">家庭健康对照 <ChevronRight :size="15" /></button><button class="secondary" @click="memberForm = { name: '', relation: '家人', birthday: '', note: '' }; modal = '添加家庭成员'"><Plus :size="18" />添加成员</button></div><div class="member-grid"><button v-for="m in members" :key="m.id" class="card member-card" :class="{ selected: m.id === memberId }" @click="selectMember(m.id)"><span class="avatar">{{ m.name[0] }}</span><h2>{{ m.name }}</h2><p>{{ m.relation }} · {{ m.birthday }}</p><small>{{ m.note }}</small></button></div><section v-if="canManage" class="card grants-card"><div class="section-heading"><div><h2>{{ member.name }}的访问授权</h2><p class="muted">授权给指定账号，各项权限独立生效。</p></div><ShieldCheck :size="23" /></div><form class="grant-form" @submit.prevent="saveGrant"><input v-model="grantForm.username" aria-label="授权账号" placeholder="账号" required><select v-model="grantForm.scope" aria-label="授权范围"><option value="supervise">查看计划监督</option><option value="read">查看健康资料</option><option value="write">维护健康记录</option><option value="export">导出复诊资料</option></select><button class="primary" :disabled="busy">添加授权</button></form><div v-for="grant in grants" :key="grant.id" class="grant-row"><span>{{ grant.username }} · {{ { supervise: '查看计划监督', read: '查看健康资料', write: '维护健康记录', export: '导出资料' }[grant.scope] || grant.scope }}</span><button class="text-link" :disabled="busy" @click="revoke(grant.id)">撤销授权</button></div><p v-if="!grants.length" class="muted">尚未授权给其他账号。</p></section></template>
           <p v-if="!canRead && !['健康总览', '健康时间轴', '生活计划', '家庭成员', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '隐私与 AI 授权'].includes(page)" class="empty">此账号拥有计划监督权限，可前往生活计划查看执行情况。</p>
         </template>
-        <footer v-if="!healthLanding && !healthSecondary" class="workspace-footer">家庭健康档案 · 本地开发版</footer>
+        <footer v-if="!healthLanding && !healthSecondary && page !== '生活计划'" class="workspace-footer">家庭健康档案 · 本地开发版</footer>
       </div>
     </main>
     <nav class="bottom-navigation" aria-label="主导航">

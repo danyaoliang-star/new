@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Sparkles, FileText } from 'lucide-vue-next'
 import { reportTitle } from '../report-labels'
 import type { MedicalReport } from './MedicalFolder.vue'
+import WheelPickerField from './WheelPickerField.vue'
 
 type Evidence = { id: number; report_id: number; name: string; value: number; unit: string; ref_low: number | null; ref_high: number | null; measured_at: string }
 type Action = { id: string; title: string; kind: string; reduce: string; alternative: string; note: string; evidence_ids: number[]; basis: string; reference: string }
@@ -90,7 +91,7 @@ onUnmounted(() => { alive = false })
       </fieldset>
       <details class="advice-memories"><summary>核对过敏、用药与健康限制（{{ context.memories.length }} 条记忆）</summary><p v-for="memory in context.memories" :key="memory.id"><b>{{ memory.category }}</b> · {{ memory.content }}<small>{{ memory.model_allowed ? '已允许当前模型使用' : '本地核对' }}</small></p><p v-if="!context.memories.length" class="muted">尚未保存健康记忆，请结合自身情况选择建议。</p></details>
       <fieldset :disabled="busy"><legend>当前活动情况</legend>
-        <label>日常步行能力<select v-model="readiness"><option value="unsure">尚不确定，先看饮食建议</option><option value="comfortable">可轻松步行，近期无不适且无已知运动限制</option><option value="limited">有运动不适、伤病或医生限制</option></select></label>
+        <label>日常步行能力<WheelPickerField v-model="readiness" mode="options" :options="[{ label: '尚不确定，先看饮食建议', value: 'unsure' }, { label: '可轻松步行，近期无不适且无已知运动限制', value: 'comfortable' }, { label: '有运动不适、伤病或医生限制', value: 'limited' }]" title="选择日常步行能力" :disabled="busy" /></label>
         <label class="advice-check"><input v-model="specialCare" type="checkbox">有肾病、孕期或特殊饮食／运动医嘱，需要专业人员制定方案</label>
       </fieldset>
       <div v-if="context.service.configured" class="advice-model"><label class="advice-check"><input v-model="useModel" type="checkbox" :disabled="busy">让小康进一步筛选建议</label><p class="muted">勾选后，将已选报告的已入档指标、上述活动情况及已授权当前服务的健康记忆发送至 {{ context.service.model }}（{{ context.service.memory_destination }}）。</p></div>
@@ -111,7 +112,7 @@ onUnmounted(() => { alive = false })
         <a :href="action.reference" target="_blank" rel="noopener">查看生活建议依据 ↗</a>
       </article>
       <template v-if="advice.state !== 'confirmed'">
-        <label>七天计划开始日期<input v-model="start" type="date" :min="context?.today" required :disabled="busy"></label>
+        <label>七天计划开始日期<WheelPickerField v-model="start" mode="date" title="选择开始日期" :min="context?.today" :disabled="busy" /></label>
         <label class="advice-check"><input v-model="checked" type="checkbox" :disabled="busy">已核对自身过敏、用药及医生限制，确认所选目标适合当前情况</label>
         <button class="primary wide" :disabled="busy || !canWrite || !canSupervise || !checked || !selectedActions.length || !!changedInputs" @click="confirm">确认并加入七天计划</button>
       </template>
